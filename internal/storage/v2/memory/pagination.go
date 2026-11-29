@@ -7,12 +7,14 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 
+	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
@@ -48,11 +50,57 @@ const traceKeySize = 8 + 16
 // evaluator resolves an operand, so any field or attribute the evaluator knows can order spans,
 // and encodes each value so that byte order is sort order.
 func makeSortingKey(ctx filterCtx, order []tracestore.SpanSortOrder) sortingKey {
-	key := make(sortingKey, len(order))
+	return fillSortingKey(make(sortingKey, len(order)), make([][maxSortValueSize]byte, len(order)), ctx, order)
+}
+
+// fillSortingKey is makeSortingKey writing into key, with each term encoded into the matching
+// buffer of values, so that a caller that reuses both ranks a span without allocating.
+func fillSortingKey(key sortingKey, values [][maxSortValueSize]byte, ctx filterCtx, order []tracestore.SpanSortOrder) sortingKey {
 	for i, expr := range order {
-		key[i] = encodeSortValue(resolveOperand(expr.Expression, ctx))
+		key[i] = appendSortValue(values[i][:0], expr.Expression, ctx)
 	}
 	return key
+}
+
+// maxSortValueSize is the longest encoding of a built-in span field that NormalizeSpanOrder
+// admits: the kind byte and a trace ID in hex.
+const maxSortValueSize = 1 + 2*len(pcommon.TraceID{})
+
+// appendSortValue appends to dst what encodeSortValue returns for the value expr resolves to.
+// The built-in span fields NormalizeSpanOrder admits are encoded straight off the span, which
+// takes no allocation when dst has maxSortValueSize bytes of room, so a search can rank every
+// span it visits without allocating for each one.
+func appendSortValue(dst []byte, expr expression.Expression, ctx filterCtx) []byte {
+	if ref, ok := expr.(*expression.FieldRef); ok && ref.Level == expression.LevelSpan {
+		span := ctx.span
+		switch ref.Name {
+		case expression.SpanFieldStartTime:
+			return appendSortInt(dst, int64(span.StartTimestamp())) //nolint:gosec // G115: resolveSpanField reads it the same way.
+		case expression.SpanFieldDuration:
+			return appendSortInt(dst, span.EndTimestamp().AsTime().Sub(span.StartTimestamp().AsTime()).Nanoseconds())
+		case expression.SpanFieldTraceID:
+			id := span.TraceID()
+			return appendSortID(dst, id[:], id.IsEmpty())
+		case expression.SpanFieldSpanID:
+			id := span.SpanID()
+			return appendSortID(dst, id[:], id.IsEmpty())
+		}
+	}
+	return append(dst, encodeSortValue(resolveOperand(expr, ctx))...)
+}
+
+func appendSortInt(dst []byte, n int64) []byte {
+	return binary.BigEndian.AppendUint64(append(dst, byte(kindInt)), uint64(n)^(1<<63)) //nolint:gosec // G115: This bit cast preserves the signed order.
+}
+
+// appendSortID encodes an ID as the string its String method returns: lowercase hex, or empty
+// for an all-zero ID.
+func appendSortID(dst []byte, id []byte, empty bool) []byte {
+	dst = append(dst, byte(kindString))
+	if empty {
+		return dst
+	}
+	return hex.AppendEncode(dst, id)
 }
 
 // encodeSortValue encodes the first resolved value so that bytes.Compare orders encodings as the
@@ -74,7 +122,7 @@ func encodeSortValue(values []evalValue) []byte {
 		}
 		return append(tag, 0)
 	case kindInt:
-		return binary.BigEndian.AppendUint64(tag, uint64(v.numInt)^(1<<63)) //nolint:gosec // G115: This bit cast preserves the signed order.
+		return appendSortInt(nil, v.numInt)
 	case kindDouble:
 		bits := math.Float64bits(v.num)
 		if bits&(1<<63) != 0 {
@@ -188,30 +236,141 @@ func cursorOf[K key](token tracestore.PageToken, fingerprint []byte, decode func
 	return &c, nil
 }
 
-// page returns the elements that follow the cursor after (all elements when after is nil), at
-// most size of them when size is positive. If elements remain beyond the page, it also returns
-// the next page's cursor: the key of the page's last element, and how many elements with that
-// key have been returned so far.
-func page[T any, K key](sorted []T, keyOf func(T) K, compare func(K, K) int, after *cursor[K], size uint32) ([]T, *cursor[K]) {
-	start := 0
-	if after != nil {
-		// Resume at the first element with the cursor's key and skip the copies of it already
+// pageSizeBound is the most elements one page keeps. A zero size, which a span query that reaches
+// the reader without the query service can carry, and a size above tracestore.MaxPageSize both
+// get MaxPageSize, as the query service would have given them, so that no caller can make a
+// search keep a match for every span in the store.
+func pageSizeBound(size uint32) uint32 {
+	if size == 0 || size > tracestore.MaxPageSize {
+		return tracestore.MaxPageSize
+	}
+	return size
+}
+
+// pageSelector cuts one page out of elements offered one at a time, in the order a search visits
+// them: the elements that follow the cursor after (all elements when after is nil), at most size
+// of them when size is positive, sorted by key with ties kept in visit order. It keeps no more
+// than size elements however many it is offered, so a page costs memory and time in proportion
+// to its size and not to the number of matches. A span stored twice shares its whole key with its
+// copy, and visit order is what tells the copies apart, which the cursor's count relies on.
+type pageSelector[T any, K key] struct {
+	keyOf   func(T) K
+	compare func(K, K) int
+	after   *cursor[K]
+	size    uint32
+
+	// kept is a heap whose root is the kept element that sorts last, the first to give way.
+	kept    []visited[T]
+	offered uint64
+	// skipped counts the copies of the cursor's key offered so far, up to after.seen.
+	skipped uint32
+	// more records that an element after the cursor was left off a full page.
+	more bool
+}
+
+type visited[T any] struct {
+	elem T
+	seq  uint64
+}
+
+// offer considers elem for the page and returns an element the selector no longer refers to,
+// which the caller may reuse: elem itself when the page does not keep it, the element elem
+// displaced from a full page, or the zero value when the page kept elem and displaced nothing.
+func (s *pageSelector[T, K]) offer(elem T) T {
+	entry := visited[T]{elem: elem, seq: s.offered}
+	s.offered++
+	if s.after != nil {
+		// Skip what sorts before the cursor, and the copies of the cursor's key that earlier pages
 		// returned. If fewer copies remain than were returned, the skip stops at the next key.
-		start = sort.Search(len(sorted), func(i int) bool { return compare(keyOf(sorted[i]), after.key) >= 0 })
-		for skipped := uint32(0); skipped < after.seen && start < len(sorted) && compare(keyOf(sorted[start]), after.key) == 0; skipped++ {
-			start++
+		c := s.compare(s.keyOf(elem), s.after.key)
+		if c < 0 {
+			return elem
+		}
+		if c == 0 && s.skipped < s.after.seen {
+			s.skipped++
+			return elem
 		}
 	}
-	rest := sorted[start:]
-	if size == 0 || uint64(len(rest)) <= uint64(size) {
-		return rest, nil
+	if s.size == 0 || uint64(len(s.kept)) < uint64(s.size) {
+		s.kept = append(s.kept, entry)
+		s.siftUp(len(s.kept) - 1)
+		var none T
+		return none
 	}
-	next := cursor[K]{key: keyOf(rest[size-1])}
-	for i := size; i > 0 && compare(keyOf(rest[i-1]), next.key) == 0; i-- {
+	s.more = true
+	if s.order(entry, s.kept[0]) >= 0 {
+		return elem
+	}
+	spare := s.kept[0].elem
+	s.kept[0] = entry
+	s.siftDown(0)
+	return spare
+}
+
+// settled returns the kept element that sorts last once the page is full and an element after the
+// cursor has been left off it. From then on, an element that sorts after the returned one changes
+// neither the page nor its cursor, so a search may pass over whatever it knows sorts after it.
+func (s *pageSelector[T, K]) settled() (T, bool) {
+	if !s.more {
+		var none T
+		return none, false
+	}
+	return s.kept[0].elem, true
+}
+
+// page returns the kept elements in order. If elements after the cursor were left off the page,
+// it also returns the next page's cursor: the key of the page's last element, and how many
+// elements with that key have been returned so far.
+func (s *pageSelector[T, K]) page() ([]T, *cursor[K]) {
+	slices.SortFunc(s.kept, s.order)
+	out := make([]T, len(s.kept))
+	for i := range s.kept {
+		out[i] = s.kept[i].elem
+	}
+	if !s.more {
+		return out, nil
+	}
+	next := cursor[K]{key: s.keyOf(out[len(out)-1])}
+	for i := len(out); i > 0 && s.compare(s.keyOf(out[i-1]), next.key) == 0; i-- {
 		next.seen++
 	}
-	if after != nil && compare(next.key, after.key) == 0 {
-		next.seen += after.seen
+	if s.after != nil && s.compare(next.key, s.after.key) == 0 {
+		next.seen += s.after.seen
 	}
-	return rest[:size], &next
+	return out, &next
+}
+
+func (s *pageSelector[T, K]) order(a, b visited[T]) int {
+	if c := s.compare(s.keyOf(a.elem), s.keyOf(b.elem)); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.seq, b.seq)
+}
+
+func (s *pageSelector[T, K]) siftUp(i int) {
+	for i > 0 {
+		parent := (i - 1) / 2
+		if s.order(s.kept[parent], s.kept[i]) >= 0 {
+			return
+		}
+		s.kept[parent], s.kept[i] = s.kept[i], s.kept[parent]
+		i = parent
+	}
+}
+
+func (s *pageSelector[T, K]) siftDown(i int) {
+	for {
+		last := i
+		if left := 2*i + 1; left < len(s.kept) && s.order(s.kept[left], s.kept[last]) > 0 {
+			last = left
+		}
+		if right := 2*i + 2; right < len(s.kept) && s.order(s.kept[right], s.kept[last]) > 0 {
+			last = right
+		}
+		if last == i {
+			return
+		}
+		s.kept[i], s.kept[last] = s.kept[last], s.kept[i]
+		i = last
+	}
 }

@@ -6,7 +6,6 @@ package memory
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +30,7 @@ type Tenant struct {
 	ids        map[pcommon.TraceID]int // maps trace id to index in traces[]
 	traces     []traceAndId            // ring buffer to store traces
 	mostRecent int                     // position in traces[] of the most recently added trace
+	index      spanIndex               // the spans in traces[] by start time
 
 	services   map[string]struct{}
 	operations map[string]map[tracestore.Operation]struct{}
@@ -41,14 +41,30 @@ type traceAndId struct {
 	trace     ptrace.Traces
 	startTime time.Time
 	endTime   time.Time
+	bounds    spanBounds
 }
 
-// matchedSpan is a matching span with its resource and scope.
+// matchedSpan is a matching span with its resource and scope. Its key is held in buffers of its
+// own, so a span the page turns away leaves its matchedSpan free to rank the next span.
 type matchedSpan struct {
 	key          sortingKey
+	values       [][maxSortValueSize]byte
+	fields       spanFields
 	resourceSpan ptrace.ResourceSpans
 	scopeSpan    ptrace.ScopeSpans
 	span         ptrace.Span
+}
+
+func newMatchedSpan(terms int) *matchedSpan {
+	return &matchedSpan{key: make(sortingKey, terms), values: make([][maxSortValueSize]byte, terms)}
+}
+
+func (m *matchedSpan) set(ctx filterCtx, order []tracestore.SpanSortOrder, resourceSpan ptrace.ResourceSpans, scopeSpan ptrace.ScopeSpans) {
+	fillSortingKey(m.key, m.values, ctx, order)
+	m.fields = readSpanFields(ctx.span)
+	m.resourceSpan = resourceSpan
+	m.scopeSpan = scopeSpan
+	m.span = ctx.span
 }
 
 // matchedTrace is a matching trace with its sort key.
@@ -88,6 +104,7 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 	for traceId, sameTraceIDResourceSpan := range tracesById {
 		var startTime time.Time
 		var endTime time.Time
+		var bounds spanBounds
 		for _, resourceSpan := range sameTraceIDResourceSpan.All() {
 			serviceName := getServiceNameFromResource(resourceSpan.Resource())
 			if serviceName != "" {
@@ -111,17 +128,22 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 					if endTime.IsZero() || span.EndTimestamp().AsTime().After(endTime) {
 						endTime = span.EndTimestamp().AsTime()
 					}
+					bounds.add(span)
 				}
 			}
 		}
 		if index, ok := t.ids[traceId]; ok {
-			sameTraceIDResourceSpan.MoveAndAppendTo(t.traces[index].trace.ResourceSpans())
+			stored := t.traces[index].trace.ResourceSpans()
+			appended := stored.Len()
+			sameTraceIDResourceSpan.MoveAndAppendTo(stored)
 			if startTime.Before(t.traces[index].startTime) {
 				t.traces[index].startTime = startTime
 			}
 			if endTime.After(t.traces[index].endTime) {
 				t.traces[index].endTime = endTime
 			}
+			t.traces[index].bounds.merge(bounds)
+			t.indexSpans(index, appended, t.index.insert)
 			continue
 		}
 		traces := ptrace.NewTraces()
@@ -130,6 +152,7 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 		// if there is already a trace in lastEvicted position, remove its ID from ids map
 		if !t.traces[t.mostRecent].id.IsEmpty() {
 			delete(t.ids, t.traces[t.mostRecent].id)
+			t.indexSpans(t.mostRecent, 0, t.index.remove)
 		}
 		// update the ring with the trace id
 		t.ids[traceId] = t.mostRecent
@@ -138,8 +161,38 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 			trace:     traces,
 			startTime: startTime,
 			endTime:   endTime,
+			bounds:    bounds,
+		}
+		t.indexSpans(t.mostRecent, 0, t.index.insert)
+	}
+}
+
+// indexSpans calls update with the index entry of each span of the trace at traces[slot] that
+// belongs to its resource spans from the first-th on.
+func (t *Tenant) indexSpans(slot int, first int, update func(spanEntry)) {
+	resourceSpans := t.traces[slot].trace.ResourceSpans()
+	for r := first; r < resourceSpans.Len(); r++ {
+		scopeSpans := resourceSpans.At(r).ScopeSpans()
+		for s := 0; s < scopeSpans.Len(); s++ {
+			spans := scopeSpans.At(s).Spans()
+			for i := 0; i < spans.Len(); i++ {
+				update(spanEntry{
+					start:    int64(spans.At(i).StartTimestamp()), //nolint:gosec // G115: appendSortValue reads it the same way.
+					slot:     int32(slot),                         //nolint:gosec // G115: traces[] holds at most MaxTraces, a uint32.
+					resource: int32(r),                            //nolint:gosec // G115: pdata slices are indexed by int.
+					scope:    int32(s),
+					span:     int32(i),
+				})
+			}
 		}
 	}
+}
+
+// spanAt returns the span an index entry locates, with its resource and scope.
+func (t *Tenant) spanAt(e spanEntry) (ptrace.ResourceSpans, ptrace.ScopeSpans, ptrace.Span) {
+	resourceSpan := t.traces[e.slot].trace.ResourceSpans().At(int(e.resource))
+	scopeSpan := resourceSpan.ScopeSpans().At(int(e.scope))
+	return resourceSpan, scopeSpan, scopeSpan.Spans().At(int(e.span))
 }
 
 // findTraceAndIds returns references to the traces the store holds, not copies,
@@ -179,10 +232,9 @@ func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndI
 // within [query.StartTimeMin, query.StartTimeMax] (a zero bound is unbounded)
 // and match query.Filter. Matches are sorted by sortingKey; the page starts after
 // the cursor `after` (at the beginning when nil) and holds at most
-// query.Pagination.PageSize spans when that is positive. A zero PageSize
-// returns every match: SpanQueryParams carries Pagination by value, so a zero
-// page size is the absence of a request rather than the malformed one it is
-// on a trace query, and the query service always sets one (RFC 0016 §6). The
+// query.Pagination.PageSize spans. A zero PageSize, which SpanQueryParams can
+// carry since it holds Pagination by value, gets tracestore.MaxPageSize, as does
+// a larger one; the query service always sets one (RFC 0016 §6). The
 // returned cursor ends the page if more matches remain, and is nil otherwise.
 // Each span is copied with its own resource and scope, since one result can
 // hold spans from many traces and resources (RFC 0016), so the result shares
@@ -191,51 +243,120 @@ func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndI
 // query.Filter is prepared once, before any span is visited, rather than per
 // span: its shape and its regular expressions are static properties of the
 // filter, not something that can vary span to span.
+//
+// The page is selected while the spans are visited, so the search keeps at most
+// one page of matches and never sorts more than that, however many spans match.
+// When the order puts start time first, as the default order does, the spans are
+// visited through the tenant's span index from the cursor or the edge of the time
+// range on, and the search stops once no span left can reach the page. Under any
+// other order the traces are visited from the most recently written, and a trace
+// whose bounds show that none of its spans starts within the time range, follows
+// the cursor, or can displace a span from a page already settled is passed over
+// without reading its spans.
 func (t *Tenant) findSpans(query tracestore.SpanQueryParams, after *cursor[sortingKey]) (ptrace.Traces, *cursor[sortingKey], error) {
 	filter, err := prepareFilter(query.Filter)
 	if err != nil {
 		return ptrace.Traces{}, nil, err
 	}
+	selector := pageSelector[*matchedSpan, sortingKey]{
+		keyOf:   func(m *matchedSpan) sortingKey { return m.key },
+		compare: compareSortingKeys(query.OrderBy),
+		after:   after,
+		size:    pageSizeBound(query.Pagination.PageSize),
+	}
+	order, byFields := fieldOrderOf(query.OrderBy)
+	byFields = byFields && len(order) > 0
+	var resume spanFields
+	byCursor := false
+	if byFields && after != nil {
+		resume, byCursor = decodeSpanFields(after.key, order)
+	}
+	least, greatest, inRange := startRange(query.StartTimeMin, query.StartTimeMax)
+	var spare *matchedSpan
+	consider := func(resourceSpan ptrace.ResourceSpans, scopeSpan ptrace.ScopeSpans, span ptrace.Span) {
+		if !spanStartsWithin(span, query.StartTimeMin, query.StartTimeMax) ||
+			!matchesFilter(filter, resourceSpan.Resource(), scopeSpan.Scope(), span,
+				resourceSpan.SchemaUrl(), scopeSpan.SchemaUrl()) {
+			return
+		}
+		ctx := filterCtx{
+			resource:          resourceSpan.Resource(),
+			scope:             scopeSpan.Scope(),
+			span:              span,
+			resourceSchemaURL: resourceSpan.SchemaUrl(),
+			scopeSchemaURL:    scopeSpan.SchemaUrl(),
+		}
+		if spare == nil {
+			spare = newMatchedSpan(len(query.OrderBy))
+		}
+		spare.set(ctx, query.OrderBy, resourceSpan, scopeSpan)
+		spare = selector.offer(spare)
+	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	var matches []matchedSpan
-	for i := range t.traces {
-		entry := t.traces[i]
-		if entry.id.IsEmpty() {
-			continue
+	switch {
+	case !inRange:
+	case byFields && order[0].field == fieldStartTime && order[0].descending:
+		from := greatest
+		if byCursor {
+			from = min(from, resume.start)
 		}
-		for _, resourceSpan := range entry.trace.ResourceSpans().All() {
-			for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
-				for _, span := range scopeSpan.Spans().All() {
-					if !spanStartsWithin(span, query.StartTimeMin, query.StartTimeMax) {
-						continue
+		t.index.descend(from, func(e spanEntry) bool {
+			if settled, ok := selector.settled(); e.start < least || ok && e.start < settled.fields.start {
+				return false
+			}
+			consider(t.spanAt(e))
+			return true
+		})
+	case byFields && order[0].field == fieldStartTime:
+		from := least
+		if byCursor {
+			from = max(from, resume.start)
+		}
+		t.index.ascend(from, func(e spanEntry) bool {
+			if settled, ok := selector.settled(); e.start > greatest || ok && e.start > settled.fields.start {
+				return false
+			}
+			consider(t.spanAt(e))
+			return true
+		})
+	default:
+		// passOver reports whether no span of the trace can be on the page.
+		passOver := func(bounds *spanBounds) bool {
+			if !bounds.startsWithin(query.StartTimeMin, query.StartTimeMax) {
+				return true
+			}
+			if !byFields {
+				return false
+			}
+			if byCursor {
+				if last := bounds.last(order); compareFields(order, &last, &resume) < 0 {
+					return true
+				}
+			}
+			settled, ok := selector.settled()
+			if !ok {
+				return false
+			}
+			first := bounds.first(order)
+			return compareFields(order, &first, &settled.fields) > 0
+		}
+		n := len(t.traces)
+		for i := range n {
+			entry := &t.traces[(t.mostRecent-i+n)%n]
+			if entry.id.IsEmpty() || passOver(&entry.bounds) {
+				continue
+			}
+			for _, resourceSpan := range entry.trace.ResourceSpans().All() {
+				for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
+					for _, span := range scopeSpan.Spans().All() {
+						consider(resourceSpan, scopeSpan, span)
 					}
-					if !matchesFilter(filter, resourceSpan.Resource(), scopeSpan.Scope(), span,
-						resourceSpan.SchemaUrl(), scopeSpan.SchemaUrl()) {
-						continue
-					}
-					ctx := filterCtx{
-						resource:          resourceSpan.Resource(),
-						scope:             scopeSpan.Scope(),
-						span:              span,
-						resourceSchemaURL: resourceSpan.SchemaUrl(),
-						scopeSchemaURL:    scopeSpan.SchemaUrl(),
-					}
-					matches = append(matches, matchedSpan{
-						key:          makeSortingKey(ctx, query.OrderBy),
-						resourceSpan: resourceSpan,
-						scopeSpan:    scopeSpan,
-						span:         span,
-					})
 				}
 			}
 		}
 	}
-	// The sort is stable so that copies of one span, which share a key, keep the order they
-	// were written in across searches, which the cursor's count of returned copies relies on.
-	compare := compareSortingKeys(query.OrderBy)
-	slices.SortStableFunc(matches, func(a, b matchedSpan) int { return compare(a.key, b.key) })
-	matches, last := page(matches, func(m matchedSpan) sortingKey { return m.key }, compare, after, query.Pagination.PageSize)
+	matches, last := selector.page()
 	result := ptrace.NewTraces()
 	for _, m := range matches {
 		rs := result.ResourceSpans().AppendEmpty()
@@ -258,9 +379,10 @@ func (t *Tenant) findSpans(query tracestore.SpanQueryParams, after *cursor[sorti
 
 // findTraceAndIdsPage is findTraceAndIds for a query with Pagination: the
 // matching traces sorted by traceKey, starting after the cursor `after` (at
-// the beginning when nil), at most PageSize of them. The returned cursor ends
-// the page if more matches remain, and is nil otherwise. Like findTraceAndIds
-// it returns references, not copies.
+// the beginning when nil), at most PageSize of them and never more than
+// tracestore.MaxPageSize. The returned cursor ends the page if more matches
+// remain, and is nil otherwise. Like findTraceAndIds it returns references, not
+// copies, and like findSpans it keeps at most one page of matches.
 func (t *Tenant) findTraceAndIdsPage(query tracestore.TraceQueryParams, after *cursor[traceKey]) ([]traceAndId, *cursor[traceKey], error) {
 	if query.Pagination.PageSize <= 0 {
 		return nil, nil, fmt.Errorf("%w: page size must be greater than 0", tracestore.ErrPaginationInvalid)
@@ -269,25 +391,61 @@ func (t *Tenant) findTraceAndIdsPage(query tracestore.TraceQueryParams, after *c
 	if err != nil {
 		return nil, nil, err
 	}
+	selector := pageSelector[matchedTrace, traceKey]{
+		keyOf:   func(m matchedTrace) traceKey { return m.key },
+		compare: compareTraceKeys,
+		after:   after,
+		size:    pageSizeBound(query.Pagination.PageSize),
+	}
+	least, greatest, inRange := startRange(query.StartTimeMin, query.StartTimeMax)
+	if !inRange {
+		return []traceAndId{}, nil, nil
+	}
+	// The spans are visited by descending start time as traceKey orders it, an unsigned
+	// timestamp, while the index orders the same nanoseconds signed: the starts the index puts
+	// below zero come first, then the rest. A trace is ranked by its whole key when one of its
+	// spans is first visited. Any trace not yet visited that can still follow the cursor has a
+	// key that starts no later than the span being visited, so once the page is settled on a key
+	// that starts later than that span, no trace left can reach the page.
+	visited := make(map[int32]struct{})
+	visit := func(floor int64) func(spanEntry) bool {
+		return func(e spanEntry) bool {
+			settled, ok := selector.settled()
+			if e.start < floor || ok && pcommon.Timestamp(e.start) < settled.key.startTime { //nolint:gosec // G115: the unsigned reading traceKey uses.
+				return false
+			}
+			if _, seen := visited[e.slot]; seen {
+				return true
+			}
+			visited[e.slot] = struct{}{}
+			entry := &t.traces[e.slot]
+			if startTime, ok := latestMatchingSpanStart(entry.trace, query, filter); ok {
+				selector.offer(matchedTrace{key: traceKey{startTime: startTime, traceID: entry.id}, entry: *entry})
+			}
+			return true
+		}
+	}
+	// Spans that start after the cursor's key, read unsigned, all precede it.
+	aboveZero, belowZero, visitBelowZero := greatest, min(greatest, -1), true
+	if after != nil {
+		if resume := int64(after.key.startTime); resume < 0 { //nolint:gosec // G115: the signed reading the index uses.
+			belowZero = min(belowZero, resume)
+		} else {
+			aboveZero, visitBelowZero = min(aboveZero, resume), false
+		}
+	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	var matches []matchedTrace
-	for i := range t.traces {
-		entry := t.traces[i]
-		if entry.id.IsEmpty() {
-			continue
-		}
-		startTime, ok := latestMatchingSpanStart(entry.trace, query, filter)
-		if !ok {
-			continue
-		}
-		matches = append(matches, matchedTrace{key: traceKey{startTime: startTime, traceID: entry.id}, entry: entry})
+	if visitBelowZero && belowZero >= least {
+		t.index.descend(belowZero, visit(least))
 	}
-	slices.SortStableFunc(matches, func(a, b matchedTrace) int { return compareTraceKeys(a.key, b.key) })
-	matches, last := page(matches, func(m matchedTrace) traceKey { return m.key }, compareTraceKeys, after, query.Pagination.PageSize)
+	if aboveZero >= max(least, 0) {
+		t.index.descend(aboveZero, visit(max(least, 0)))
+	}
+	matches, last := selector.page()
 	traceAndIds := make([]traceAndId, len(matches))
-	for i, m := range matches {
-		traceAndIds[i] = m.entry
+	for i := range matches {
+		traceAndIds[i] = matches[i].entry
 	}
 	return traceAndIds, last, nil
 }

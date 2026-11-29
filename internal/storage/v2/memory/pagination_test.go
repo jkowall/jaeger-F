@@ -275,11 +275,60 @@ func TestPage(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, next := page(sorted, keyOf, cmp.Compare[intKey], tc.after, tc.size)
+			selector := pageSelector[intKey, intKey]{keyOf: keyOf, compare: cmp.Compare[intKey], after: tc.after, size: tc.size}
+			for _, k := range sorted {
+				selector.offer(k)
+			}
+			got, next := selector.page()
 			assert.Equal(t, tc.want, got)
 			assert.Equal(t, tc.next, next)
 		})
 	}
+}
+
+// TestPageSelectorKeepsOnlyThePage pins that the selector picks the same page out of elements in
+// any order, keeps copies that share a key in the order they were offered, and holds no more than
+// the page while doing so.
+func TestPageSelectorKeepsOnlyThePage(t *testing.T) {
+	type elem struct {
+		key  intKey
+		name string
+	}
+	offered := []elem{{3, "a"}, {1, "b"}, {2, "c"}, {5, "d"}, {2, "e"}, {4, "f"}, {1, "g"}, {2, "h"}}
+	keyOf := func(e elem) intKey { return e.key }
+	names := func(es []elem) []string {
+		out := make([]string, len(es))
+		for i, e := range es {
+			out[i] = e.name
+		}
+		return out
+	}
+	var pages [][]string
+	var after *cursor[intKey]
+	for range len(offered) {
+		selector := pageSelector[elem, intKey]{keyOf: keyOf, compare: cmp.Compare[intKey], after: after, size: 3}
+		for _, e := range offered {
+			spare := selector.offer(e)
+			assert.LessOrEqual(t, len(selector.kept), 3)
+			for _, kept := range selector.kept {
+				assert.NotEqual(t, spare, kept.elem, "a spare is no longer kept")
+			}
+		}
+		got, next := selector.page()
+		pages = append(pages, names(got))
+		if next == nil {
+			break
+		}
+		after = next
+	}
+	assert.Equal(t, [][]string{{"b", "g", "c"}, {"e", "h", "a"}, {"f", "d"}}, pages)
+}
+
+func TestPageSizeBound(t *testing.T) {
+	assert.Equal(t, tracestore.MaxPageSize, pageSizeBound(0))
+	assert.Equal(t, uint32(1), pageSizeBound(1))
+	assert.Equal(t, tracestore.MaxPageSize, pageSizeBound(tracestore.MaxPageSize))
+	assert.Equal(t, tracestore.MaxPageSize, pageSizeBound(tracestore.MaxPageSize+1))
 }
 
 func TestFindSpans_RefusesATokenItDidNotReturnForThisQuery(t *testing.T) {
