@@ -187,12 +187,7 @@ func (st *Store) FindTraces(ctx context.Context, query tracestore.TraceQueryPara
 			return
 		}
 		for i := range traceAndIds {
-			trace, err := cloneTrace(traceAndIds[i].trace)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			if !yield([]ptrace.Traces{trace}, nil) {
+			if !m.yieldTraceChunks(traceAndIds[i].trace, yield) {
 				return
 			}
 		}
@@ -254,15 +249,35 @@ func (st *Store) GetTraces(ctx context.Context, traceIDs ...tracestore.GetTraceP
 	return func(yield func([]ptrace.Traces, error) bool) {
 		traces := m.getTraces(traceIDs...)
 		for i := range traces {
-			trace, err := cloneTrace(traces[i])
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			if !yield([]ptrace.Traces{trace}, nil) {
+			if !m.yieldTraceChunks(traces[i], yield) {
 				return
 			}
 		}
+	}
+}
+
+// readChunkSpans bounds the spans in one chunk the store yields for a trace, so that a
+// reader that stops early, as the query service does at max_trace_size, does not make the
+// store copy the rest of the trace.
+const readChunkSpans = 1000
+
+// yieldTraceChunks yields copies of a stored trace in consecutive chunks of at most
+// readChunkSpans spans, and reports whether the consumer asked for more.
+func (t *Tenant) yieldTraceChunks(trace ptrace.Traces, yield func([]ptrace.Traces, error) bool) bool {
+	var pos spanPos
+	for {
+		chunk, next, done, err := t.copyTraceChunk(trace, pos, readChunkSpans)
+		if err != nil {
+			yield(nil, err)
+			return false
+		}
+		if !yield([]ptrace.Traces{chunk}, nil) {
+			return false
+		}
+		if done {
+			return true
+		}
+		pos = next
 	}
 }
 

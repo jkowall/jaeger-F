@@ -142,6 +142,69 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 	}
 }
 
+// spanPos is the position of a span in a stored trace. storeTraces only appends resource
+// spans to a stored trace, so a position stays valid across writes.
+type spanPos struct {
+	resource, scope, span int
+}
+
+// copyTraceChunk deep-copies at most maxSpans spans of a stored trace, starting at from,
+// under the read lock. It returns the position of the first span it did not copy, and
+// done when it reached the end of the trace. A trace that fits in one chunk is copied whole.
+func (t *Tenant) copyTraceChunk(trace ptrace.Traces, from spanPos, maxSpans int) (ptrace.Traces, spanPos, bool, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if from == (spanPos{}) && trace.SpanCount() <= maxSpans {
+		chunk, err := cloneTrace(trace)
+		return chunk, spanPos{}, true, err
+	}
+	chunk := ptrace.NewTraces()
+	copied := 0
+	resources := trace.ResourceSpans()
+	for ri := from.resource; ri < resources.Len(); ri++ {
+		srcResource := resources.At(ri)
+		var destResource ptrace.ResourceSpans
+		resourceAdded := false
+		scopes := srcResource.ScopeSpans()
+		si := 0
+		if ri == from.resource {
+			si = from.scope
+		}
+		for ; si < scopes.Len(); si++ {
+			srcScope := scopes.At(si)
+			var destScope ptrace.ScopeSpans
+			scopeAdded := false
+			spans := srcScope.Spans()
+			spi := 0
+			if ri == from.resource && si == from.scope {
+				spi = from.span
+			}
+			for ; spi < spans.Len(); spi++ {
+				if copied == maxSpans {
+					cloned, err := cloneTrace(chunk)
+					return cloned, spanPos{resource: ri, scope: si, span: spi}, false, err
+				}
+				if !resourceAdded {
+					destResource = chunk.ResourceSpans().AppendEmpty()
+					srcResource.Resource().CopyTo(destResource.Resource())
+					destResource.SetSchemaUrl(srcResource.SchemaUrl())
+					resourceAdded = true
+				}
+				if !scopeAdded {
+					destScope = destResource.ScopeSpans().AppendEmpty()
+					srcScope.Scope().CopyTo(destScope.Scope())
+					destScope.SetSchemaUrl(srcScope.SchemaUrl())
+					scopeAdded = true
+				}
+				spans.At(spi).CopyTo(destScope.Spans().AppendEmpty())
+				copied++
+			}
+		}
+	}
+	cloned, err := cloneTrace(chunk)
+	return cloned, spanPos{}, true, err
+}
+
 // findTraceAndIds returns references to the traces the store holds, not copies,
 // so that FindTraceIDs pays nothing for trace data it discards. Anything that
 // hands the traces to a reader must pass them through cloneTrace first.
