@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -185,6 +186,42 @@ func TestSpanReaderGetTrace_TraceNotFound(t *testing.T) {
 		assert.Nil(t, spans)
 		require.NoError(t, err)
 	})
+}
+
+func TestSpanReaderGetTraceLimitsRowsToMaxTraceSize(t *testing.T) {
+	traceID := dbmodel.TraceID{1}
+	tests := []struct {
+		name     string
+		maxSpans int
+		wantStmt string
+		wantArgs []any
+	}{
+		{name: "no cap", wantStmt: querySpanByTraceID, wantArgs: []any{traceID}},
+		{name: "cap", maxSpans: 4, wantStmt: querySpanByTraceIDWithLimit, wantArgs: []any{traceID, 5}},
+		{
+			name:     "cap beyond int32",
+			maxSpans: math.MaxInt32 + 10,
+			wantStmt: querySpanByTraceIDWithLimit,
+			wantArgs: []any{traceID, math.MaxInt32},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withSpanReader(t, func(r *spanReaderTest) {
+				iter := &mocks.Iterator{}
+				iter.On("Scan", mock.Anything).Return(false)
+				iter.On("Close").Return(nil)
+				query := &mocks.Query{}
+				query.On("Iter").Return(iter)
+				r.session.On("Query", tt.wantStmt, tt.wantArgs).Return(query)
+
+				ctx := tracestore.WithMaxTraceSize(context.Background(), tt.maxSpans)
+				_, err := r.reader.GetTrace(ctx, traceID)
+				require.NoError(t, err)
+				r.session.AssertCalled(t, "Query", tt.wantStmt, tt.wantArgs)
+			})
+		})
+	}
 }
 
 func TestSpanReaderFindTracesBadRequest(t *testing.T) {

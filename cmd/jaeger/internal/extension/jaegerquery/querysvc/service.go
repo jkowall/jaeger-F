@@ -166,6 +166,7 @@ func (qs QueryService) GetTraces(
 	ctx context.Context,
 	params GetTraceParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
+	ctx = qs.withMaxTraceSize(ctx)
 	getTracesIter := qs.interceptTraceResults(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...))
 	return func(yield func([]ptrace.Traces, error) bool) {
 		foundTraceIDs, proceed := qs.receiveTraces(getTracesIter, yield, params.RawTraces)
@@ -250,7 +251,7 @@ func (qs QueryService) FindTraces(
 			yield(nil, tracestore.ErrPaginationUnsupportedByFindTraces)
 			return
 		}
-		ctx, readerQuery, err := qs.prepareSearchQuery(ctx, query)
+		ctx, readerQuery, err := qs.prepareSearchQuery(qs.withMaxTraceSize(ctx), query)
 		if err != nil {
 			yield(nil, err)
 			return
@@ -459,7 +460,7 @@ func (qs QueryService) FindTraceSummaries(
 	query TraceQueryParams,
 ) iter.Seq2[PageChunk[[]tracestore.TraceSummary], error] {
 	return func(yield func(PageChunk[[]tracestore.TraceSummary], error) bool) {
-		ctx, readerQuery, err := qs.prepareSearchQuery(ctx, query)
+		ctx, readerQuery, err := qs.prepareSearchQuery(qs.withMaxTraceSize(ctx), query)
 		if err != nil {
 			yield(PageChunk[[]tracestore.TraceSummary]{}, err)
 			return
@@ -558,6 +559,7 @@ func (qs QueryService) ArchiveTrace(ctx context.Context, query tracestore.GetTra
 	if qs.options.ArchiveTraceWriter == nil {
 		return errNoArchiveSpanStorage
 	}
+	ctx = qs.withMaxTraceSize(ctx)
 	// use primary reader only to avoid readArchive->archive cycle
 	getTracesIter := qs.traceReader.GetTraces(ctx, query)
 	var (
@@ -589,6 +591,13 @@ func (qs QueryService) GetDependencies(ctx context.Context, endTs time.Time, loo
 		StartTime: endTs.Add(-lookback),
 		EndTime:   endTs,
 	})
+}
+
+// withMaxTraceSize hands MaxTraceSize to the readers, so a backend that loads a whole trace
+// before yielding it stops at the cap rather than leaving the cut to the aggregator, which runs
+// after the load. Raw traces and archiving are not aggregated, and rely on the reader alone.
+func (qs QueryService) withMaxTraceSize(ctx context.Context) context.Context {
+	return tracestore.WithMaxTraceSize(ctx, qs.options.MaxTraceSize)
 }
 
 func (qs QueryService) receiveTraces(

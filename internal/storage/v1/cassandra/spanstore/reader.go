@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -31,6 +32,8 @@ const (
 		SELECT trace_id, span_id, parent_id, operation_name, flags, start_time, duration, tags, logs, refs, process
 		FROM traces
 		WHERE trace_id = ?`
+	querySpanByTraceIDWithLimit = querySpanByTraceID + `
+		LIMIT ?`
 	queryByTag = `
 		SELECT trace_id
 		FROM tag_index
@@ -105,6 +108,9 @@ type spanReaderMetrics struct {
 type CoreSpanReader interface {
 	GetServices(ctx context.Context) ([]string, error)
 	GetOperations(ctx context.Context, query tracestore.OperationQueryParams) ([]tracestore.Operation, error)
+	// GetTrace returns the spans of one trace. When ctx carries tracestore.MaxTraceSize, it
+	// reads at most that many spans plus one, the extra span meaning the trace has more.
+	// FindTraces loads each trace the same way.
 	GetTrace(ctx context.Context, traceID dbmodel.TraceID) ([]dbmodel.Span, error)
 	FindTraces(ctx context.Context, traceQuery *tracestore.TraceQueryParams) iter.Seq2[dbmodel.Trace, error]
 	FindTraceIDs(ctx context.Context, traceQuery *tracestore.TraceQueryParams) ([]dbmodel.TraceID, error)
@@ -173,9 +179,15 @@ func (s *SpanReader) readTrace(ctx context.Context, traceID dbmodel.TraceID) ([]
 	return spans, err
 }
 
-func (s *SpanReader) readTraceInSpan(_ context.Context, traceID dbmodel.TraceID) ([]dbmodel.Span, error) {
+func (s *SpanReader) readTraceInSpan(ctx context.Context, traceID dbmodel.TraceID) ([]dbmodel.Span, error) {
 	start := time.Now()
-	q := s.session.Query(querySpanByTraceID, traceID)
+	var q cassandra.Query
+	if maxSpans := tracestore.MaxTraceSize(ctx); maxSpans > 0 {
+		// CQL LIMIT is a 32-bit int; the extra row is how the caller learns the trace is longer.
+		q = s.session.Query(querySpanByTraceIDWithLimit, traceID, min(maxSpans, math.MaxInt32-1)+1)
+	} else {
+		q = s.session.Query(querySpanByTraceID, traceID)
+	}
 	i := q.Iter()
 	var traceIDFromSpan dbmodel.TraceID
 	var startTime, spanID, duration, parentID int64

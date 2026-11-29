@@ -1887,3 +1887,52 @@ func TestSearchCapabilities_PaginatedFollowsTheGate(t *testing.T) {
 		})
 	}
 }
+
+func TestTraceLoadsCarryMaxTraceSize(t *testing.T) {
+	hasCap := mock.MatchedBy(func(ctx context.Context) bool {
+		return tracestore.MaxTraceSize(ctx) == 3
+	})
+	tracesIter := func(traces ...ptrace.Traces) iter.Seq2[[]ptrace.Traces, error] {
+		return func(yield func([]ptrace.Traces, error) bool) {
+			if len(traces) > 0 {
+				yield(traces, nil)
+			}
+		}
+	}
+	withMaxTraceSize := func(_ *testQueryService, options *QueryServiceOptions) {
+		options.MaxTraceSize = 3
+	}
+	tqs := initializeTestService(withArchiveTraceReader(), withArchiveTraceWriter(), withMaxTraceSize)
+	tqs.traceReader.On("GetTraces", hasCap, mock.Anything).Return(tracesIter())
+	tqs.archiveTraceReader.On("GetTraces", hasCap, mock.Anything).Return(tracesIter())
+	tqs.traceReader.On("FindTraces", hasCap, mock.Anything).Return(tracesIter(makeTestTrace()))
+	tqs.traceReader.On("FindTraceSummaries", hasCap, mock.Anything).Return(
+		iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error](
+			func(yield func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {
+				yield(tracestore.PageChunk[[]tracestore.TraceSummary]{}, errors.ErrUnsupported)
+			}))
+
+	ctx := context.Background()
+	params := GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: testTraceID}}}
+	for _, err := range tqs.queryService.GetTraces(ctx, params) {
+		require.NoError(t, err)
+	}
+	query := TraceQueryParams{
+		ServiceName:  "service",
+		Attributes:   pcommon.NewMap(),
+		StartTimeMin: time.Now().Add(-time.Hour),
+		StartTimeMax: time.Now(),
+	}
+	for _, err := range tqs.queryService.FindTraces(ctx, query) {
+		require.NoError(t, err)
+	}
+	for _, err := range tqs.queryService.FindTraceSummaries(ctx, query) {
+		require.NoError(t, err)
+	}
+	require.ErrorIs(t, tqs.queryService.ArchiveTrace(ctx, tracestore.GetTraceParams{TraceID: testTraceID}), spanstore.ErrTraceNotFound)
+
+	tqs.traceReader.AssertNumberOfCalls(t, "GetTraces", 2)
+	tqs.archiveTraceReader.AssertNumberOfCalls(t, "GetTraces", 1)
+	tqs.traceReader.AssertNumberOfCalls(t, "FindTraces", 2)
+	tqs.traceReader.AssertNumberOfCalls(t, "FindTraceSummaries", 1)
+}

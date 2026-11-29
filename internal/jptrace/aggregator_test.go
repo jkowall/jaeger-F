@@ -339,7 +339,7 @@ func TestMarkAndCheckTruncated(t *testing.T) {
 	trace := ptrace.NewTraces()
 	firstSpan := trace.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
 	assert.Empty(t, GetWarnings(firstSpan))
-	markTraceTruncated(trace, 10)
+	MarkTraceTruncated(trace, 10)
 	// Now should have truncation warning
 	warnings := GetWarnings(firstSpan)
 	assert.NotEmpty(t, warnings)

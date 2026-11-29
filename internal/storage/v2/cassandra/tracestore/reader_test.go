@@ -16,6 +16,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	cassdbmodel "github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore/dbmodel"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
@@ -242,4 +243,60 @@ func TestTraceReader_SearchCapabilities(t *testing.T) {
 	caps, err := (&TraceReader{}).SearchCapabilities(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, tracestore.SearchCapabilities{}, caps)
+}
+
+func TestTraceReaderCutsTraceAtMaxTraceSize(t *testing.T) {
+	traceID := cassdbmodel.TraceID{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+	spansOf := func(n int) []cassdbmodel.Span {
+		spans := make([]cassdbmodel.Span, n)
+		for i := range spans {
+			spans[i] = cassdbmodel.Span{TraceID: traceID, SpanID: int64(i + 1), OperationName: "op"}
+		}
+		return spans
+	}
+	tests := []struct {
+		name          string
+		maxSpans      int
+		storedSpans   int
+		wantSpans     int
+		wantTruncated bool
+	}{
+		{name: "no cap", storedSpans: 5, wantSpans: 5},
+		{name: "at cap", maxSpans: 3, storedSpans: 3, wantSpans: 3},
+		{name: "over cap", maxSpans: 3, storedSpans: 4, wantSpans: 3, wantTruncated: true},
+	}
+	check := func(t *testing.T, td ptrace.Traces, wantSpans int, wantTruncated bool) {
+		t.Helper()
+		require.Equal(t, wantSpans, td.SpanCount())
+		first := td.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+		if wantTruncated {
+			assert.Equal(t, []string{"trace has more than 3 spans, showing first 3 spans only"}, jptrace.GetWarnings(first))
+		} else {
+			assert.Empty(t, jptrace.GetWarnings(first))
+		}
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := tracestore.WithMaxTraceSize(context.Background(), tt.maxSpans)
+			reader := mocks.CoreSpanReader{}
+			reader.On("GetTrace", ctx, traceID).Return(spansOf(tt.storedSpans), nil)
+			reader.On("FindTraces", ctx, mock.Anything).
+				Return(mockIter([]cassdbmodel.Trace{{Spans: spansOf(tt.storedSpans)}}, nil))
+			tracereader := NewTraceReader(&reader)
+
+			var got []ptrace.Traces
+			for batch, err := range tracereader.GetTraces(ctx, tracestore.GetTraceParams{TraceID: pcommon.TraceID(traceID)}) {
+				require.NoError(t, err)
+				got = append(got, batch...)
+			}
+			for batch, err := range tracereader.FindTraces(ctx, newTraceQueryParams(t)) {
+				require.NoError(t, err)
+				got = append(got, batch...)
+			}
+			require.Len(t, got, 2)
+			for _, td := range got {
+				check(t, td, tt.wantSpans, tt.wantTruncated)
+			}
+		})
+	}
 }

@@ -47,7 +47,7 @@ func AggregateTracesWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSi
 					var truncated bool
 					currentSpanCount, truncated = mergeTracesWithLimit(currentTrace, currentSpanCount, trace, incomingSpanCount, maxSize)
 					if truncated && !currentTruncated {
-						markTraceTruncated(currentTrace, maxSize)
+						MarkTraceTruncated(currentTrace, maxSize)
 						currentTruncated = true
 					}
 				} else {
@@ -63,7 +63,7 @@ func AggregateTracesWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSi
 						currentTrace = ptrace.NewTraces()
 						copySpansUpToLimit(currentTrace, trace, maxSize)
 						currentSpanCount = maxSize
-						markTraceTruncated(currentTrace, maxSize)
+						MarkTraceTruncated(currentTrace, maxSize)
 						currentTruncated = true
 					} else {
 						// Optimization: when incoming trace fits within the limit (or there is no limit),
@@ -156,7 +156,8 @@ func MergeTraces(dest, src ptrace.Traces) {
 	}
 }
 
-func markTraceTruncated(trace ptrace.Traces, maxSize int) {
+// MarkTraceTruncated adds the warning that says the trace was cut to its first maxSize spans.
+func MarkTraceTruncated(trace ptrace.Traces, maxSize int) {
 	for _, span := range SpanIter(trace) {
 		AddWarnings(
 			span,

@@ -89,7 +89,7 @@ func (tr *TraceReader) GetTraces(
 				EndTime:   traceID.End,
 			})
 		}
-		rpcCtx, cancel := context.WithCancel(ctx)
+		rpcCtx, cancel := context.WithCancel(withOutgoingMaxTraceSize(ctx))
 		defer cancel()
 		stream, err := tr.client.GetTraces(rpcCtx, &storage.GetTracesRequest{
 			Query: query,
@@ -149,7 +149,7 @@ func (tr *TraceReader) FindTraces(
 			yield(nil, err)
 			return
 		}
-		rpcCtx, cancel := context.WithCancel(ctx)
+		rpcCtx, cancel := context.WithCancel(withOutgoingMaxTraceSize(ctx))
 		defer cancel()
 		stream, err := tr.client.FindTraces(rpcCtx, &storage.FindTracesRequest{Query: query})
 		if err != nil {

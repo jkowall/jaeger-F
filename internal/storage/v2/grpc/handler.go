@@ -72,7 +72,7 @@ func (h *Handler) GetTraces(
 			End:     query.EndTime,
 		}
 	}
-	for traces, err := range h.traceReader.GetTraces(srv.Context(), traceIDs...) {
+	for traces, err := range h.traceReader.GetTraces(withIncomingMaxTraceSize(srv.Context()), traceIDs...) {
 		if err != nil {
 			return err
 		}
@@ -131,7 +131,7 @@ func (h *Handler) FindTraces(
 	if err != nil {
 		return err
 	}
-	for traces, err := range h.traceReader.FindTraces(srv.Context(), query) {
+	for traces, err := range h.traceReader.FindTraces(withIncomingMaxTraceSize(srv.Context()), query) {
 		if err != nil {
 			return readerStatus(err)
 		}

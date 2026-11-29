@@ -10,6 +10,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore"
 	cassdbmodel "github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore/dbmodel"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
@@ -56,7 +57,7 @@ func (r *TraceReader) GetTraces(ctx context.Context, traceIDs ...tracestore.GetT
 			if len(spans) == 0 {
 				continue
 			}
-			td := FromDBModel(spans)
+			td := toTraces(ctx, spans)
 			if !yield([]ptrace.Traces{td}, nil) {
 				return
 			}
@@ -71,12 +72,24 @@ func (r *TraceReader) FindTraces(ctx context.Context, query tracestore.TraceQuer
 				yield(nil, err)
 				return
 			}
-			td := FromDBModel(trace.Spans)
+			td := toTraces(ctx, trace.Spans)
 			if !yield([]ptrace.Traces{td}, nil) {
 				return
 			}
 		}
 	}
+}
+
+// toTraces converts the spans of one trace, cut to the span cap the context carries. The
+// core reader returns one span past the cap when the trace has more.
+func toTraces(ctx context.Context, spans []cassdbmodel.Span) ptrace.Traces {
+	maxSpans := tracestore.MaxTraceSize(ctx)
+	if maxSpans <= 0 || len(spans) <= maxSpans {
+		return FromDBModel(spans)
+	}
+	td := FromDBModel(spans[:maxSpans])
+	jptrace.MarkTraceTruncated(td, maxSpans)
+	return td
 }
 
 func (r *TraceReader) FindTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error] {
