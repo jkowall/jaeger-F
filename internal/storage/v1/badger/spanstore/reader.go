@@ -5,6 +5,8 @@ package spanstore
 
 import (
 	"bytes"
+	"cmp"
+	"container/heap"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -12,6 +14,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/dgraph-io/badger/v4"
 	"golang.org/x/exp/maps"
@@ -61,6 +64,10 @@ type TraceReader struct {
 	cache *CacheStore
 }
 
+// maxRejectedTraceIDs bounds the set of trace ids an index search remembers as not matching,
+// so that a trace seen again in the driving index is usually not checked twice.
+const maxRejectedTraceIDs = 1024
+
 // executionPlan is internal structure to track the index filtering
 type executionPlan struct {
 	startTimeMin []byte
@@ -68,11 +75,29 @@ type executionPlan struct {
 
 	limit uint32
 
-	// mergeOuter is the result of merge-join of inner and outer result sets
-	mergeOuter [][]byte
+	// durationMin and durationMax are in microseconds and only apply when hasDuration is set
+	hasDuration bool
+	durationMin uint64
+	durationMax uint64
+}
 
-	// hashOuter is the hashmap for hash-join of outer resultset
-	hashOuter map[model.TraceID]struct{}
+func (plan *executionPlan) inTimeRange(timestamp []byte) bool {
+	return bytes.Compare(timestamp, plan.startTimeMin) >= 0 && bytes.Compare(timestamp, plan.startTimeMax) <= 0
+}
+
+// spanDurationInRange decodes the span stored in item and reports whether its duration is in the plan's range
+func (plan *executionPlan) spanDurationInRange(item *badger.Item) (bool, error) {
+	var inRange bool
+	err := item.Value(func(val []byte) error {
+		sp, err := decodeValue(val, item.UserMeta()&encodingTypeBits)
+		if err != nil {
+			return err
+		}
+		duration := uint64(model.DurationAsMicroseconds(sp.Duration))
+		inRange = duration >= plan.durationMin && duration <= plan.durationMax
+		return nil
+	})
+	return inRange, err
 }
 
 // NewTraceReader returns a TraceReader with cache
@@ -122,36 +147,84 @@ func (r *TraceReader) getTraces(traceIDs []model.TraceID) ([]*model.Trace, error
 		it := txn.NewIterator(opts)
 		defer it.Close()
 
-		val := []byte{}
 		for _, prefix := range prefixes {
-			spans := make([]*model.Span, 0, 32) // reduce reallocation requirements by defining some initial length
-
-			for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
-				// Add value to the span store (decode from JSON / defined encoding first)
-				// These are in the correct order because of the sorted nature
-				item := it.Item()
-				val, err := item.ValueCopy(val)
-				if err != nil {
-					return err
-				}
-
-				sp, err := decodeValue(val, item.UserMeta()&encodingTypeBits)
-				if err != nil {
-					return err
-				}
-				spans = append(spans, sp)
+			spans, err := loadSpans(it, prefix)
+			if err != nil {
+				return err
 			}
 			if len(spans) > 0 {
-				trace := &model.Trace{
-					Spans: spans,
-				}
-				traces = append(traces, trace)
+				traces = append(traces, &model.Trace{Spans: spans})
 			}
 		}
 		return nil
 	})
 
 	return traces, err
+}
+
+// loadSpans reads every span stored under the primary key prefix of one trace
+func loadSpans(it *badger.Iterator, prefix []byte) ([]*model.Span, error) {
+	spans := make([]*model.Span, 0, 32) // reduce reallocation requirements by defining some initial length
+
+	val := []byte{}
+	for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
+		// Add value to the span store (decode from JSON / defined encoding first)
+		// These are in the correct order because of the sorted nature
+		item := it.Item()
+		val, err := item.ValueCopy(val)
+		if err != nil {
+			return nil, err
+		}
+
+		sp, err := decodeValue(val, item.UserMeta()&encodingTypeBits)
+		if err != nil {
+			return nil, err
+		}
+		spans = append(spans, sp)
+	}
+	return spans, nil
+}
+
+// ScanTraces calls fn with every trace that has a span starting within [startTimeMin, startTimeMax].
+// Traces are loaded one at a time, so the caller decides what to keep.
+func (r *TraceReader) ScanTraces(startTimeMin, startTimeMax time.Time, fn func(*model.Trace) error) error {
+	plan := &executionPlan{
+		startTimeMin: encodeTimestamp(startTimeMin),
+		startTimeMax: encodeTimestamp(startTimeMax),
+	}
+	return r.store.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.PrefetchValues = false
+		it := txn.NewIterator(opts)
+		defer it.Close()
+
+		traceIt := txn.NewIterator(badger.DefaultIteratorOptions)
+		defer traceIt.Close()
+
+		startIndex := []byte{spanKeyPrefix}
+		var visited model.TraceID
+		hasVisited := false
+		for it.Seek(startIndex); it.ValidForPrefix(startIndex); it.Next() {
+			key := it.Item().Key()
+			traceID := bytesToTraceID(key[1 : sizeOfTraceID+1])
+			if hasVisited && traceID == visited {
+				continue
+			}
+			if !plan.inTimeRange(key[sizeOfTraceID+1 : sizeOfTraceID+1+8]) {
+				continue
+			}
+			visited, hasVisited = traceID, true
+
+			spans, err := loadSpans(traceIt, createPrimaryKeySeekPrefix(traceID))
+			if err != nil {
+				return err
+			}
+			if err := fn(&model.Trace{Spans: spans}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // GetTrace takes a traceID and returns a Trace associated with that traceID
@@ -170,61 +243,100 @@ func (r *TraceReader) GetTrace(_ context.Context, query spanstore.GetTraceParame
 	return nil, ErrInternalConsistencyError
 }
 
-// scanTimeRange returns all the Traces found between startTs and endTs
+// traceStart is a trace id with the start time of its first span in the searched window
+type traceStart struct {
+	traceID   model.TraceID
+	startTime uint64
+}
+
+// oldestFirst is a min-heap on start time, which keeps the newest traces seen so far
+type oldestFirst []traceStart
+
+func (h oldestFirst) Len() int           { return len(h) }
+func (h oldestFirst) Less(i, j int) bool { return h[i].startTime < h[j].startTime }
+func (h oldestFirst) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *oldestFirst) Push(x any)        { *h = append(*h, x.(traceStart)) }
+func (h *oldestFirst) Pop() any {
+	old := *h
+	last := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return last
+}
+
+// scanTimeRange returns the newest plan.limit Traces found between startTs and endTs
 func (r *TraceReader) scanTimeRange(plan *executionPlan) ([]model.TraceID, error) {
-	// We need to do a full table scan
-	traceKeys := make([][]byte, 0)
+	// We need to do a full table scan, but only the newest plan.limit traces are kept while scanning
+	newest := make(oldestFirst, 0)
+	keep := func(trace traceStart) {
+		if uint64(len(newest)) < uint64(plan.limit) {
+			heap.Push(&newest, trace)
+		} else if len(newest) > 0 && trace.startTime > newest[0].startTime {
+			newest[0] = trace
+			heap.Fix(&newest, 0)
+		}
+	}
+
 	err := r.store.View(func(txn *badger.Txn) error {
 		opts := badger.DefaultIteratorOptions
 		opts.PrefetchValues = false
 		it := txn.NewIterator(opts)
 		defer it.Close()
 
-		startIndex := []byte{spanKeyPrefix}
-		prevTraceID := []byte{}
-		for it.Seek(startIndex); it.ValidForPrefix(startIndex); it.Next() {
+		var current traceStart
+		started, inWindow, durationMatched := false, false, false
+		for it.Seek([]byte{spanKeyPrefix}); it.ValidForPrefix([]byte{spanKeyPrefix}); it.Next() {
 			item := it.Item()
+			key := item.Key()
 
-			key := []byte{}
-			key = item.KeyCopy(key)
+			traceID := bytesToTraceID(key[1 : sizeOfTraceID+1])
+			if !started || traceID != current.traceID {
+				if inWindow && durationMatched {
+					keep(current)
+				}
+				current = traceStart{traceID: traceID}
+				started, inWindow, durationMatched = true, false, !plan.hasDuration
+			}
 
 			timestamp := key[sizeOfTraceID+1 : sizeOfTraceID+1+8]
-			traceID := key[1 : sizeOfTraceID+1]
-
-			if bytes.Compare(timestamp, plan.startTimeMin) >= 0 && bytes.Compare(timestamp, plan.startTimeMax) <= 0 {
-				if !bytes.Equal(traceID, prevTraceID) {
-					if plan.hashOuter != nil {
-						trID := bytesToTraceID(traceID)
-						if _, exists := plan.hashOuter[trID]; exists {
-							traceKeys = append(traceKeys, key)
-						}
-					} else {
-						traceKeys = append(traceKeys, key)
-					}
-					prevTraceID = traceID
+			if !plan.inTimeRange(timestamp) {
+				continue
+			}
+			if !inWindow {
+				inWindow = true
+				current.startTime = binary.BigEndian.Uint64(timestamp)
+			}
+			if !durationMatched {
+				matched, err := plan.spanDurationInRange(item)
+				if err != nil {
+					return err
 				}
+				durationMatched = matched
 			}
 		}
-
+		if inWindow && durationMatched {
+			keep(current)
+		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 
-	slices.SortFunc(traceKeys, func(a, b []byte) int {
-		// This sorts by timestamp to descending order
-		return bytes.Compare(b[sizeOfTraceID+1:sizeOfTraceID+1+8], a[sizeOfTraceID+1:sizeOfTraceID+1+8])
+	// This sorts by timestamp to descending order
+	slices.SortFunc(newest, func(a, b traceStart) int {
+		return cmp.Compare(b.startTime, a.startTime)
 	})
-
-	if plan.limit > 0 && uint64(plan.limit) < uint64(len(traceKeys)) {
-		traceKeys = traceKeys[:plan.limit]
+	traceIDs := make([]model.TraceID, len(newest))
+	for i := range newest {
+		traceIDs[i] = newest[i].traceID
 	}
-	sizeCount := len(traceKeys)
-	traceIDs := make([]model.TraceID, sizeCount)
+	return traceIDs, nil
+}
 
-	for i := 0; i < sizeCount; i++ {
-		traceIDs[i] = bytesToTraceID(traceKeys[i][1 : sizeOfTraceID+1])
-	}
-
-	return traceIDs, err
+func encodeTimestamp(t time.Time) []byte {
+	b := make([]byte, 8)
+	binary.BigEndian.PutUint64(b, model.TimeAsEpochMicroseconds(t))
+	return b
 }
 
 func createPrimaryKeySeekPrefix(traceID model.TraceID) []byte {
@@ -287,73 +399,124 @@ func serviceQueries(query *spanstore.TraceQueryParameters, indexSeeks [][]byte) 
 	return indexSeeks
 }
 
-// indexSeeksToTraceIDs does the index scanning against badger based on the parsed index queries
+// indexSeeksToTraceIDs walks the first index seek newest first and keeps each trace that also matches
+// the remaining index seeks and the duration range, until plan.limit traces have been found.
 func (r *TraceReader) indexSeeksToTraceIDs(plan *executionPlan, indexSeeks [][]byte) ([]model.TraceID, error) {
-	for i := len(indexSeeks) - 1; i > 0; i-- {
-		indexResults, err := r.scanIndexKeys(indexSeeks[i], plan)
-		if err != nil {
-			return nil, err
-		}
+	traceIDs := make([]model.TraceID, 0)
+	found := make(map[model.TraceID]struct{})
+	var rejected map[model.TraceID]struct{}
 
-		slices.SortFunc(indexResults, bytes.Compare)
+	err := r.store.View(func(txn *badger.Txn) error {
+		matcher := &traceMatcher{txn: txn, plan: plan, indexSeeks: indexSeeks[1:]}
+		defer matcher.close()
 
-		// Same traceID can be returned multiple times, but always in sorted order so checking the previous key is enough
-		prevTraceID := []byte{}
-		innerIDs := make([][]byte, 0, len(indexSeeks))
-		for j := range indexResults {
-			traceID := indexResults[j]
-			if !bytes.Equal(prevTraceID, traceID) {
-				innerIDs = append(innerIDs, traceID)
-				prevTraceID = traceID
+		return scanIndexKeys(txn, indexSeeks[0], plan, func(traceID model.TraceID) (bool, error) {
+			if _, ok := found[traceID]; ok {
+				return true, nil
 			}
-		}
-
-		// Merge-join current results
-		if plan.mergeOuter == nil {
-			plan.mergeOuter = innerIDs
-		} else {
-			plan.mergeOuter = mergeJoinIds(plan.mergeOuter, innerIDs)
-		}
-	}
-
-	// Last scan should get us in correct timestamp order
-	ids, err := r.scanIndexKeys(indexSeeks[0], plan)
+			if _, ok := rejected[traceID]; ok {
+				return true, nil
+			}
+			matched, err := matcher.matches(traceID)
+			if err != nil {
+				return false, err
+			}
+			if !matched {
+				if rejected == nil || len(rejected) >= maxRejectedTraceIDs {
+					rejected = make(map[model.TraceID]struct{})
+				}
+				rejected[traceID] = struct{}{}
+				return true, nil
+			}
+			found[traceID] = struct{}{}
+			traceIDs = append(traceIDs, traceID)
+			return uint64(len(traceIDs)) < uint64(plan.limit), nil
+		})
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	if plan.mergeOuter != nil {
-		// Build hash of the current merged data
-		plan.hashOuter = buildHash(plan, plan.mergeOuter)
-		plan.mergeOuter = nil
-	} else {
-		// We filter the last elements
-		plan.hashOuter = buildHash(plan, ids)
-	}
-
-	traceIDs := filterIDs(plan, ids)
 	return traceIDs, nil
 }
 
-func filterIDs(plan *executionPlan, innerIDs [][]byte) []model.TraceID {
-	traces := make([]model.TraceID, 0)
+// traceMatcher checks a single trace against the index seeks and duration range of a plan.
+// A trace matches an index seek when one of its spans starting within the plan's time range
+// has that index key, which is the same entry the index scan would have found.
+type traceMatcher struct {
+	txn        *badger.Txn
+	plan       *executionPlan
+	indexSeeks [][]byte
 
-	var items uint32
-	for i := range innerIDs {
-		trID := bytesToTraceID(innerIDs[i])
+	it        *badger.Iterator
+	satisfied []bool
+	indexKey  []byte
+}
 
-		if _, found := plan.hashOuter[trID]; found {
-			traces = append(traces, trID)
-			delete(plan.hashOuter, trID) // Prevent duplicate add
-			items++
+func (m *traceMatcher) close() {
+	if m.it != nil {
+		m.it.Close()
+	}
+}
+
+func (m *traceMatcher) matches(traceID model.TraceID) (bool, error) {
+	if len(m.indexSeeks) == 0 && !m.plan.hasDuration {
+		return true, nil
+	}
+	if m.it == nil {
+		opts := badger.DefaultIteratorOptions
+		opts.PrefetchValues = false
+		m.it = m.txn.NewIterator(opts)
+		m.satisfied = make([]bool, len(m.indexSeeks))
+	}
+	clear(m.satisfied)
+	remaining := len(m.indexSeeks)
+	durationPending := m.plan.hasDuration
+
+	prefix := createPrimaryKeySeekPrefix(traceID)
+	for m.it.Seek(prefix); m.it.ValidForPrefix(prefix); m.it.Next() {
+		item := m.it.Item()
+		timestamp := item.Key()[sizeOfTraceID+1 : sizeOfTraceID+1+8]
+		if !m.plan.inTimeRange(timestamp) {
+			continue
 		}
-
-		if items == plan.limit {
-			return traces
+		for i, indexSeek := range m.indexSeeks {
+			if m.satisfied[i] {
+				continue
+			}
+			exists, err := m.hasIndexKey(indexSeek, timestamp, traceID)
+			if err != nil {
+				return false, err
+			}
+			if exists {
+				m.satisfied[i] = true
+				remaining--
+			}
+		}
+		if durationPending {
+			inRange, err := m.plan.spanDurationInRange(item)
+			if err != nil {
+				return false, err
+			}
+			durationPending = !inRange
+		}
+		if remaining == 0 && !durationPending {
+			return true, nil
 		}
 	}
+	return false, nil
+}
 
-	return traces
+// hasIndexKey looks up the index key the writer creates for indexSeek, a span start time and a trace id
+func (m *traceMatcher) hasIndexKey(indexSeek []byte, timestamp []byte, traceID model.TraceID) (bool, error) {
+	m.indexKey = append(m.indexKey[:0], indexSeek...)
+	m.indexKey = append(m.indexKey, timestamp...)
+	m.indexKey = binary.BigEndian.AppendUint64(m.indexKey, traceID.High)
+	m.indexKey = binary.BigEndian.AppendUint64(m.indexKey, traceID.Low)
+	_, err := m.txn.Get(m.indexKey)
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func bytesToTraceID(key []byte) model.TraceID {
@@ -361,90 +524,6 @@ func bytesToTraceID(key []byte) model.TraceID {
 		High: binary.BigEndian.Uint64(key[:8]),
 		Low:  binary.BigEndian.Uint64(key[8:sizeOfTraceID]),
 	}
-}
-
-func buildHash(plan *executionPlan, outerIDs [][]byte) map[model.TraceID]struct{} {
-	var empty struct{}
-
-	hashed := make(map[model.TraceID]struct{})
-	for i := range outerIDs {
-		trID := bytesToTraceID(outerIDs[i])
-
-		if plan.hashOuter != nil {
-			if _, exists := plan.hashOuter[trID]; exists {
-				hashed[trID] = empty
-				delete(plan.hashOuter, trID) // Filter duplications
-			}
-		} else {
-			hashed[trID] = empty
-		}
-	}
-
-	return hashed
-}
-
-// durationQueries checks non unique index of durations and returns a map for further filtering purposes
-func (r *TraceReader) durationQueries(plan *executionPlan, query *spanstore.TraceQueryParameters) map[model.TraceID]struct{} {
-	durMax := uint64(model.DurationAsMicroseconds(query.DurationMax))
-	durMin := uint64(model.DurationAsMicroseconds(query.DurationMin))
-
-	startKey := make([]byte, 1+8)
-	endKey := make([]byte, 1+8)
-
-	startKey[0] = durationIndexKey
-	endKey[0] = durationIndexKey
-
-	if query.DurationMax == 0 {
-		// Set MAX to infinite, if Min is missing, 0 is a fine search result for us
-		durMax = math.MaxUint64
-	}
-	binary.BigEndian.PutUint64(endKey[1:], durMax)
-	binary.BigEndian.PutUint64(startKey[1:], durMin)
-
-	// This is not unique index result - same TraceID can be matched from multiple spans
-	indexResults, _ := r.scanRangeIndex(plan, startKey, endKey)
-	hashFilter := make(map[model.TraceID]struct{})
-	var value struct{}
-	for _, k := range indexResults {
-		key := k[len(k)-sizeOfTraceID:]
-		id := model.TraceID{
-			High: binary.BigEndian.Uint64(key[:8]),
-			Low:  binary.BigEndian.Uint64(key[8:]),
-		}
-		if _, exists := hashFilter[id]; !exists {
-			hashFilter[id] = value
-		}
-	}
-
-	return hashFilter
-}
-
-func mergeJoinIds(left, right [][]byte) [][]byte {
-	// len(left) or len(right) is the maximum, whichever is the smallest
-	allocateSize := min(len(right), len(left))
-
-	merged := make([][]byte, 0, allocateSize)
-
-	lMax := len(left) - 1
-	rMax := len(right) - 1
-	for r, l := 0, 0; r <= rMax && l <= lMax; {
-		switch bytes.Compare(left[l], right[r]) {
-		case 1:
-			// left > right, increase right one
-			r++
-		case -1:
-			// left < right, increase left one
-			l++
-		default:
-			// Left matches right (case 0) - merge
-			// #nosec G602 loop condition ensures l < len(left)
-			merged = append(merged, left[l])
-			// Advance both
-			l++
-			r++
-		}
-	}
-	return merged
 }
 
 // FindTraces retrieves traces that match the traceQuery
@@ -470,29 +549,24 @@ func (r *TraceReader) FindTraceIDs(_ context.Context, query *spanstore.TraceQuer
 	indexSeeks := make([][]byte, 0, 1)
 	indexSeeks = serviceQueries(query, indexSeeks)
 
-	startStampBytes := make([]byte, 8)
-	binary.BigEndian.PutUint64(startStampBytes, model.TimeAsEpochMicroseconds(query.StartTimeMin))
-
-	endStampBytes := make([]byte, 8)
-	binary.BigEndian.PutUint64(endStampBytes, model.TimeAsEpochMicroseconds(query.StartTimeMax))
-
 	plan := &executionPlan{
-		startTimeMin: startStampBytes,
-		startTimeMax: endStampBytes,
+		startTimeMin: encodeTimestamp(query.StartTimeMin),
+		startTimeMax: encodeTimestamp(query.StartTimeMax),
 		limit:        query.NumTraces,
 	}
 
 	if query.DurationMax != 0 || query.DurationMin != 0 {
-		plan.hashOuter = r.durationQueries(plan, query)
+		plan.hasDuration = true
+		plan.durationMin = uint64(model.DurationAsMicroseconds(query.DurationMin))
+		plan.durationMax = uint64(model.DurationAsMicroseconds(query.DurationMax))
+		if query.DurationMax == 0 {
+			// Set MAX to infinite, if Min is missing, 0 is a fine search result for us
+			plan.durationMax = math.MaxUint64
+		}
 	}
 
 	if len(indexSeeks) > 0 {
-		keys, err := r.indexSeeksToTraceIDs(plan, indexSeeks)
-		if err != nil {
-			return nil, err
-		}
-
-		return keys, nil
+		return r.indexSeeksToTraceIDs(plan, indexSeeks)
 	}
 
 	return r.scanTimeRange(plan)
@@ -521,41 +595,35 @@ func validateQuery(p *spanstore.TraceQueryParameters) error {
 	return nil
 }
 
-// scanIndexKeys scans the time range for index keys matching the given prefix.
-func (r *TraceReader) scanIndexKeys(indexKeyValue []byte, plan *executionPlan) ([][]byte, error) {
-	indexResults := make([][]byte, 0)
+// scanIndexKeys scans the time range for index keys matching the given prefix, newest first, and calls
+// fn with the trace id of each one until fn returns false.
+func scanIndexKeys(txn *badger.Txn, indexKeyValue []byte, plan *executionPlan, fn func(model.TraceID) (bool, error)) error {
+	opts := badger.DefaultIteratorOptions
+	opts.PrefetchValues = false // Don't fetch values since we're only interested in the keys
+	opts.Reverse = true
+	it := txn.NewIterator(opts)
+	defer it.Close()
 
-	err := r.store.View(func(txn *badger.Txn) error {
-		opts := badger.DefaultIteratorOptions
-		opts.PrefetchValues = false // Don't fetch values since we're only interested in the keys
-		opts.Reverse = true
-		it := txn.NewIterator(opts)
-		defer it.Close()
+	// Create starting point for sorted index scan
+	startIndex := make([]byte, len(indexKeyValue)+8+1)
+	startIndex[len(startIndex)-1] = 0xFF
+	copy(startIndex, indexKeyValue)
+	copy(startIndex[len(indexKeyValue):], plan.startTimeMax)
 
-		// Create starting point for sorted index scan
-		startIndex := make([]byte, len(indexKeyValue)+8+1)
-		startIndex[len(startIndex)-1] = 0xFF
-		copy(startIndex, indexKeyValue)
-		copy(startIndex[len(indexKeyValue):], plan.startTimeMax)
+	for it.Seek(startIndex); scanFunction(it, indexKeyValue, plan.startTimeMin); it.Next() {
+		key := it.Item().Key()
 
-		for it.Seek(startIndex); scanFunction(it, indexKeyValue, plan.startTimeMin); it.Next() {
-			item := it.Item()
-
-			// ScanFunction is a prefix scanning (since we could have for example service1 & service12)
-			// Now we need to match only the exact key if we want to add it
-			timestampStartIndex := len(it.Item().Key()) - (sizeOfTraceID + 8) // timestamp is stored with 8 bytes
-			if bytes.Equal(indexKeyValue, it.Item().Key()[:timestampStartIndex]) {
-				traceIDBytes := item.Key()[len(item.Key())-sizeOfTraceID:]
-
-				traceIDCopy := make([]byte, sizeOfTraceID)
-				copy(traceIDCopy, traceIDBytes)
-				indexResults = append(indexResults, traceIDCopy)
+		// ScanFunction is a prefix scanning (since we could have for example service1 & service12)
+		// Now we need to match only the exact key if we want to add it
+		timestampStartIndex := len(key) - (sizeOfTraceID + 8) // timestamp is stored with 8 bytes
+		if bytes.Equal(indexKeyValue, key[:timestampStartIndex]) {
+			more, err := fn(bytesToTraceID(key[len(key)-sizeOfTraceID:]))
+			if err != nil || !more {
+				return err
 			}
 		}
-		return nil
-	})
-
-	return indexResults, err
+	}
+	return nil
 }
 
 // scanFunction compares the index name as well as the time range in the index key
@@ -572,48 +640,6 @@ func scanFunction(it *badger.Iterator, indexPrefix []byte, timeBytesEnd []byte) 
 		}
 
 		return bytes.HasPrefix(it.Item().Key()[:timestampStartIndex], indexPrefix) && timestampInRange
-	}
-	return false
-}
-
-// scanRangeIndex scans the time range for index keys matching the given prefix.
-func (r *TraceReader) scanRangeIndex(plan *executionPlan, indexStartValue []byte, indexEndValue []byte) ([][]byte, error) {
-	indexResults := make([][]byte, 0)
-
-	err := r.store.View(func(txn *badger.Txn) error {
-		opts := badger.DefaultIteratorOptions
-		opts.PrefetchValues = false // Don't fetch values since we're only interested in the keys
-		it := txn.NewIterator(opts)
-		defer it.Close()
-
-		// Create starting point for sorted index scan
-		startIndex := make([]byte, len(indexStartValue)+len(plan.startTimeMin))
-		copy(startIndex, indexStartValue)
-		copy(startIndex[len(indexStartValue):], plan.startTimeMin)
-
-		for it.Seek(startIndex); scanRangeFunction(it, indexEndValue); it.Next() {
-			item := it.Item()
-
-			// ScanFunction is a prefix scanning (since we could have for example service1 & service12)
-			// Now we need to match only the exact key if we want to add it
-			timestampStartIndex := len(it.Item().Key()) - (sizeOfTraceID + 8) // timestamp is stored with 8 bytes
-			timestamp := it.Item().Key()[timestampStartIndex : timestampStartIndex+8]
-			if bytes.Compare(timestamp, plan.startTimeMax) <= 0 {
-				key := make([]byte, len(item.Key()))
-				copy(key, item.Key())
-				indexResults = append(indexResults, key)
-			}
-		}
-		return nil
-	})
-	return indexResults, err
-}
-
-// scanRangeFunction seeks until the index end has been reached
-func scanRangeFunction(it *badger.Iterator, indexEndValue []byte) bool {
-	if it.Valid() {
-		compareSlice := it.Item().Key()[:len(indexEndValue)]
-		return bytes.Compare(indexEndValue, compareSlice) >= 0
 	}
 	return false
 }

@@ -4,8 +4,9 @@
 package spanstore
 
 import (
+	"container/heap"
 	"context"
-	"encoding/binary"
+	"errors"
 	"math/rand"
 	"testing"
 	"time"
@@ -159,39 +160,173 @@ func createDummySpan() model.Span {
 	return testSpan
 }
 
-func TestMergeJoin(t *testing.T) {
-	t.Parallel()
-	chk := assert.New(t)
-
-	// Test equals
-
-	left := make([][]byte, 16)
-	right := make([][]byte, 16)
-
-	for i := range 16 {
-		left[i] = make([]byte, 4)
-		binary.BigEndian.PutUint32(left[i], uint32(i))
-
-		right[i] = make([]byte, 4)
-		binary.BigEndian.PutUint32(right[i], uint32(i))
+func writeSearchSpan(t *testing.T, sw *SpanWriter, traceID uint64, spanID uint64, operation string, tags map[string]string, start time.Time) {
+	t.Helper()
+	span := model.Span{
+		TraceID:       model.TraceID{High: 1, Low: traceID},
+		SpanID:        model.SpanID(spanID),
+		OperationName: operation,
+		Process:       &model.Process{ServiceName: "service"},
+		StartTime:     start,
+		Duration:      time.Millisecond,
 	}
+	for k, v := range tags {
+		span.Tags = append(span.Tags, model.String(k, v))
+	}
+	require.NoError(t, sw.WriteSpan(context.Background(), &span))
+}
 
-	merged := mergeJoinIds(left, right)
-	chk.Len(merged, 16)
+func corruptSpanEncoding(t *testing.T, store *badger.DB, span *model.Span) {
+	t.Helper()
+	key, _, err := createTraceKV(span, protoEncoding, model.TimeAsEpochMicroseconds(span.StartTime))
+	require.NoError(t, err)
+	require.NoError(t, store.Update(func(txn *badger.Txn) error {
+		return txn.SetEntry(&badger.Entry{
+			Key:       key,
+			UserMeta:  0x04,
+			ExpiresAt: uint64(time.Now().Add(time.Hour).Unix()),
+		})
+	}))
+}
 
-	// Check order
-	chk.Equal(uint32(15), binary.BigEndian.Uint32(merged[15]))
+func TestFindTraceIDsMatchesEveryIndexSeekWithinWindow(t *testing.T) {
+	t.Parallel()
+	runWithBadger(t, func(store *badger.DB, t *testing.T) {
+		cache := NewCacheStore(store, time.Hour)
+		sw := NewSpanWriter(store, cache, time.Hour)
+		rw := NewTraceReader(store, cache, true)
 
-	// Test simple non-equality different size
+		start := time.Now().Add(-time.Minute).Truncate(time.Millisecond)
+		tag := map[string]string{"k": "v"}
+		at := func(ms int) time.Time { return start.Add(time.Duration(ms) * time.Millisecond) }
 
-	merged = mergeJoinIds(left[1:2], right[13:])
-	chk.Empty(merged)
+		// Trace 1 has the tag and the operation on different spans, and the tag twice.
+		writeSearchSpan(t, sw, 1, 1, "other", tag, at(10))
+		writeSearchSpan(t, sw, 1, 2, "wanted", nil, at(11))
+		writeSearchSpan(t, sw, 1, 3, "other", tag, at(12))
+		// Trace 2 has the tag twice and never the operation.
+		writeSearchSpan(t, sw, 2, 1, "other", tag, at(20))
+		writeSearchSpan(t, sw, 2, 2, "other", tag, at(21))
+		// Trace 3 has the operation only on a span outside the window.
+		writeSearchSpan(t, sw, 3, 1, "other", tag, at(30))
+		writeSearchSpan(t, sw, 3, 2, "wanted", nil, at(-1000))
+		// Trace 4 has both on the same span.
+		writeSearchSpan(t, sw, 4, 1, "wanted", tag, at(40))
 
-	// Different size, some equalities
+		query := &spanstore.TraceQueryParameters{
+			ServiceName:   "service",
+			OperationName: "wanted",
+			Tags:          tag,
+			StartTimeMin:  at(0),
+			StartTimeMax:  at(100),
+		}
+		ids, err := rw.FindTraceIDs(context.Background(), query)
+		require.NoError(t, err)
+		assert.Equal(t, []model.TraceID{{High: 1, Low: 4}, {High: 1, Low: 1}}, ids)
 
-	merged = mergeJoinIds(left[0:3], right[1:7])
-	chk.Len(merged, 2)
-	chk.Equal(uint32(2), binary.BigEndian.Uint32(merged[1]))
+		query.NumTraces = 1
+		ids, err = rw.FindTraceIDs(context.Background(), query)
+		require.NoError(t, err)
+		assert.Equal(t, []model.TraceID{{High: 1, Low: 4}}, ids)
+	})
+}
+
+func TestFindTraceIDsForgetsRejectedTracesBeyondBound(t *testing.T) {
+	t.Parallel()
+	runWithBadger(t, func(store *badger.DB, t *testing.T) {
+		cache := NewCacheStore(store, time.Hour)
+		sw := NewSpanWriter(store, cache, time.Hour)
+		rw := NewTraceReader(store, cache, true)
+
+		start := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
+		tag := map[string]string{"k": "v"}
+		// The oldest trace is the only match, so every newer trace is rejected first.
+		writeSearchSpan(t, sw, 1, 1, "wanted", tag, start)
+		for i := range maxRejectedTraceIDs + 10 {
+			writeSearchSpan(t, sw, uint64(i+2), 1, "other", tag, start.Add(time.Duration(i+1)*time.Millisecond))
+		}
+
+		ids, err := rw.FindTraceIDs(context.Background(), &spanstore.TraceQueryParameters{
+			ServiceName:   "service",
+			OperationName: "wanted",
+			Tags:          tag,
+			StartTimeMin:  start.Add(-time.Second),
+			StartTimeMax:  time.Now(),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []model.TraceID{{High: 1, Low: 1}}, ids)
+	})
+}
+
+func TestFindTraceIDsReturnsSpanDecodeErrors(t *testing.T) {
+	t.Parallel()
+	runWithBadger(t, func(store *badger.DB, t *testing.T) {
+		cache := NewCacheStore(store, time.Hour)
+		sw := NewSpanWriter(store, cache, time.Hour)
+		rw := NewTraceReader(store, cache, true)
+
+		testSpan := createDummySpan()
+		require.NoError(t, sw.WriteSpan(context.Background(), &testSpan))
+		corruptSpanEncoding(t, store, &testSpan)
+
+		for name, serviceName := range map[string]string{"index seek": "service", "time range": ""} {
+			t.Run(name, func(t *testing.T) {
+				_, err := rw.FindTraceIDs(context.Background(), &spanstore.TraceQueryParameters{
+					ServiceName:  serviceName,
+					DurationMin:  time.Microsecond,
+					StartTimeMin: testSpan.StartTime.Add(-time.Hour),
+					StartTimeMax: testSpan.StartTime.Add(time.Hour),
+				})
+				require.EqualError(t, err, "unknown encoding type: 0x04")
+			})
+		}
+	})
+}
+
+func TestScanTraces(t *testing.T) {
+	t.Parallel()
+	runWithBadger(t, func(store *badger.DB, t *testing.T) {
+		cache := NewCacheStore(store, time.Hour)
+		sw := NewSpanWriter(store, cache, time.Hour)
+		rw := NewTraceReader(store, cache, false)
+
+		start := time.Now().Add(-time.Minute).Truncate(time.Millisecond)
+		writeSearchSpan(t, sw, 1, 1, "op", nil, start.Add(-time.Hour))
+		writeSearchSpan(t, sw, 1, 2, "op", nil, start)
+		writeSearchSpan(t, sw, 1, 3, "op", nil, start.Add(time.Millisecond))
+		writeSearchSpan(t, sw, 2, 1, "op", nil, start.Add(-time.Hour))
+
+		var spanCounts []int
+		err := rw.ScanTraces(start.Add(-time.Second), start.Add(time.Second), func(trace *model.Trace) error {
+			spanCounts = append(spanCounts, len(trace.Spans))
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []int{3}, spanCounts)
+
+		stop := errors.New("stop")
+		err = rw.ScanTraces(start.Add(-time.Second), start.Add(time.Second), func(*model.Trace) error {
+			return stop
+		})
+		require.ErrorIs(t, err, stop)
+
+		corrupted := model.Span{TraceID: model.TraceID{High: 1, Low: 1}, SpanID: 2, StartTime: start}
+		corruptSpanEncoding(t, store, &corrupted)
+		err = rw.ScanTraces(start.Add(-time.Second), start.Add(time.Second), func(*model.Trace) error {
+			return nil
+		})
+		require.EqualError(t, err, "unknown encoding type: 0x04")
+	})
+}
+
+func TestOldestFirstPop(t *testing.T) {
+	t.Parallel()
+	h := &oldestFirst{}
+	for _, startTime := range []uint64{3, 1, 2} {
+		heap.Push(h, traceStart{startTime: startTime})
+	}
+	assert.Equal(t, uint64(1), heap.Pop(h).(traceStart).startTime)
+	assert.Equal(t, 2, h.Len())
 }
 
 func TestOldReads(t *testing.T) {
