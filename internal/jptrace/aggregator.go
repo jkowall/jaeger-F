@@ -22,6 +22,11 @@ func AggregateTraces(tracesSeq iter.Seq2[[]ptrace.Traces, error]) iter.Seq2[ptra
 // but limits each trace size to maxSize spans. If maxSize is 0 or negative, there is no
 // limit and all spans will be included in the aggregated trace.
 //
+// When a chunk arrives for a trace that already holds maxSize spans, it stops reading
+// tracesSeq, so that storage does not keep fetching and decoding spans that would only be
+// dropped, and yields that trace as the last one. Traces tracesSeq would have yielded after
+// it are not read.
+//
 // The `tracesSeq` input must adhere to the chunking requirements of tracestore.Reader.GetTraces.
 func AggregateTracesWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSize int) iter.Seq2[ptrace.Traces, error] {
 	return func(yield func(trace ptrace.Traces, err error) bool) {
@@ -43,6 +48,13 @@ func AggregateTracesWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSi
 				}
 				traceID := GetTraceID(trace)
 				if currentTraceID == traceID {
+					if maxSize > 0 && currentSpanCount >= maxSize {
+						if !currentTruncated {
+							markTraceTruncated(currentTrace, maxSize)
+							currentTruncated = true
+						}
+						return false
+					}
 					// same trace as current, merge it into the current trace, respecting the maxSize limit
 					var truncated bool
 					currentSpanCount, truncated = mergeTracesWithLimit(currentTrace, currentSpanCount, trace, incomingSpanCount, maxSize)
@@ -83,16 +95,90 @@ func AggregateTracesWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSi
 	}
 }
 
+// LimitTraces passes a sequence of trace batches through without aggregating them, but keeps
+// at most maxSize spans of each trace. The chunk that crosses the limit is replaced by a copy
+// of the spans that fit, and once a trace holds maxSize spans the next chunk of that trace
+// stops the reading of tracesSeq, as in AggregateTracesWithLimit. The last chunk kept of a
+// trace that had more spans carries the truncation warning; a chunk that fills a trace
+// exactly is held back until the next chunk shows whether the trace goes on. Empty chunks
+// are dropped. If maxSize is 0 or negative, tracesSeq is returned unchanged.
+//
+// The `tracesSeq` input must adhere to the chunking requirements of tracestore.Reader.GetTraces.
+func LimitTraces(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSize int) iter.Seq2[[]ptrace.Traces, error] {
+	if maxSize <= 0 {
+		return tracesSeq
+	}
+	return func(yield func([]ptrace.Traces, error) bool) {
+		currentTraceID := pcommon.NewTraceIDEmpty()
+		currentSpanCount := 0
+		var held ptrace.Traces
+		hasHeld := false
+		cont := true
+
+		tracesSeq(func(traces []ptrace.Traces, err error) bool {
+			if err != nil {
+				cont = yield(nil, err)
+				return cont
+			}
+			out := make([]ptrace.Traces, 0, len(traces))
+			for _, trace := range traces {
+				incomingSpanCount := trace.SpanCount()
+				if incomingSpanCount == 0 {
+					continue
+				}
+				traceID := GetTraceID(trace)
+				if traceID != currentTraceID {
+					if hasHeld {
+						out = append(out, held)
+						hasHeld = false
+					}
+					currentTraceID = traceID
+					currentSpanCount = 0
+				} else if currentSpanCount >= maxSize {
+					if hasHeld {
+						markTraceTruncated(held, maxSize)
+						out = append(out, held)
+						hasHeld = false
+					}
+					if len(out) > 0 {
+						cont = yield(out, nil)
+					}
+					return false
+				}
+				switch remaining := maxSize - currentSpanCount; {
+				case incomingSpanCount < remaining:
+					out = append(out, trace)
+					currentSpanCount += incomingSpanCount
+				case incomingSpanCount == remaining:
+					held = trace
+					hasHeld = true
+					currentSpanCount = maxSize
+				default:
+					truncated := ptrace.NewTraces()
+					copySpansUpToLimit(truncated, trace, remaining)
+					markTraceTruncated(truncated, maxSize)
+					out = append(out, truncated)
+					currentSpanCount = maxSize
+				}
+			}
+			if len(out) == 0 {
+				return true
+			}
+			cont = yield(out, nil)
+			return cont
+		})
+		if cont && hasHeld {
+			yield([]ptrace.Traces{held}, nil)
+		}
+	}
+}
+
 // mergeTracesWithLimit merges src into dest, respecting the maxSize span limit.
-// destCount and srcCount are the pre-computed span counts for dest and src respectively.
+// destCount and srcCount are the pre-computed span counts for dest and src respectively,
+// and destCount must be below maxSize when maxSize is positive.
 // Returns the updated span count of dest and whether the trace was truncated (true if
 // src spans were dropped due to the limit). If maxSize <= 0, all spans are merged without limit.
 func mergeTracesWithLimit(dest ptrace.Traces, destCount int, src ptrace.Traces, srcCount int, maxSize int) (int, bool) {
-	// early exit if already at max
-	if maxSize > 0 && destCount >= maxSize {
-		return destCount, true
-	}
-
 	// check if we can merge all spans without exceeding limit
 	if maxSize <= 0 || destCount+srcCount <= maxSize {
 		MergeTraces(dest, src)

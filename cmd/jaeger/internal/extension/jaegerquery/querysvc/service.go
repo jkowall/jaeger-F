@@ -40,8 +40,9 @@ type QueryServiceOptions struct {
 	ArchiveTraceWriter tracestore.Writer
 	// MaxClockSkewAdjust is the maximum duration by which to adjust a span.
 	MaxClockSkewAdjust time.Duration
-	// MaxTraceSize is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.
-	// If a trace has more spans than this limit, it will be truncated and a warning will be added.
+	// MaxTraceSize is the maximum number of spans allowed per trace, raw or aggregated. A value of 0
+	// or less means unlimited. If a trace has more spans than this limit, it will be truncated and a
+	// warning will be added, and the storage read stops rather than fetch the spans that are dropped.
 	MaxTraceSize int
 	// Interceptors are the query-interceptor extensions this deployment configured, in the order
 	// it named them. The query service invokes their OnTraceQuery around every trace search and their
@@ -162,12 +163,16 @@ func NewQueryService(
 //     consecutive ptrace.Traces objects.
 //   - Archive reader traces (if any) are processed the same way and yielded after
 //     all primary reader traces.
+//   - In both modes, at most MaxTraceSize spans of each trace are returned (see capTraces).
 func (qs QueryService) GetTraces(
 	ctx context.Context,
 	params GetTraceParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
-	getTracesIter := qs.interceptTraceResults(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...))
+	intercept := func(seq iter.Seq2[[]ptrace.Traces, error]) iter.Seq2[[]ptrace.Traces, error] {
+		return qs.interceptTraceResults(ctx, seq)
+	}
 	return func(yield func([]ptrace.Traces, error) bool) {
+		getTracesIter := qs.getTraces(ctx, qs.traceReader, params.TraceIDs, params.RawTraces, intercept)
 		foundTraceIDs, proceed := qs.receiveTraces(getTracesIter, yield, params.RawTraces)
 		if proceed && qs.options.ArchiveTraceReader != nil {
 			var missingTraceIDs []tracestore.GetTraceParams
@@ -177,8 +182,8 @@ func (qs QueryService) GetTraces(
 				}
 			}
 			if len(missingTraceIDs) > 0 {
-				getArchiveTracesIter := qs.interceptTraceResults(
-					ctx, qs.options.ArchiveTraceReader.GetTraces(ctx, missingTraceIDs...),
+				getArchiveTracesIter := qs.getTraces(
+					ctx, qs.options.ArchiveTraceReader, missingTraceIDs, params.RawTraces, intercept,
 				)
 				qs.receiveTraces(getArchiveTracesIter, yield, params.RawTraces)
 			}
@@ -240,6 +245,8 @@ func (qs QueryService) FindSpans(
 //   - When RawTraces is true, ptrace.Traces chunks are returned as-is from storage
 //     without aggregation or adjustment. A single trace may be split across multiple
 //     consecutive ptrace.Traces objects.
+//   - In both modes, at most MaxTraceSize spans of each trace are returned, and the search
+//     ends at the first trace that has more (see capTraces).
 func (qs QueryService) FindTraces(
 	ctx context.Context,
 	query TraceQueryParams,
@@ -256,7 +263,7 @@ func (qs QueryService) FindTraces(
 			return
 		}
 		tracesIter := qs.interceptTraceResults(ctx, qs.traceReader.FindTraces(ctx, readerQuery))
-		qs.receiveTraces(tracesIter, yield, query.RawTraces)
+		qs.receiveTraces(qs.capTraces(tracesIter, query.RawTraces, nil), yield, query.RawTraces)
 	}
 }
 
@@ -475,7 +482,7 @@ func (qs QueryService) FindTraceSummaries(
 					// the interceptors get the same say over them as on a FindTraces search; the
 					// summaries computed from them carry no spans and have no hook of their own.
 					traces := qs.interceptTraceResults(ctx, qs.traceReader.FindTraces(ctx, readerQuery))
-					for b, e := range computeSummaries(traces, qs.adjuster) {
+					for b, e := range computeSummaries(qs.capTraces(traces, false, nil), qs.adjuster) {
 						// FindTraces does not return pagination metadata, so fallback results cannot
 						// supply a next-page token.
 						result := PageChunk[[]tracestore.TraceSummary]{
@@ -513,9 +520,14 @@ func (qs QueryService) summarizeTraceIDPages(
 	query tracestore.TraceQueryParams,
 	yield func(PageChunk[[]tracestore.TraceSummary], error) bool,
 ) {
-	var intercept func([]ptrace.Traces) ([]ptrace.Traces, error)
+	intercept := func(seq iter.Seq2[[]ptrace.Traces, error]) iter.Seq2[[]ptrace.Traces, error] {
+		return seq
+	}
 	if len(qs.options.Interceptors) > 0 {
-		intercept = qs.traceResultInterceptor(ctx)
+		interceptor := qs.traceResultInterceptor(ctx)
+		intercept = func(seq iter.Seq2[[]ptrace.Traces, error]) iter.Seq2[[]ptrace.Traces, error] {
+			return interceptBatches(seq, interceptor)
+		}
 	}
 	for ids, err := range qs.traceReader.FindTraceIDs(ctx, query) {
 		if err != nil {
@@ -530,10 +542,7 @@ func (qs QueryService) summarizeTraceIDPages(
 			for i, id := range ids.Results {
 				params[i] = tracestore.GetTraceParams(id)
 			}
-			traces := qs.traceReader.GetTraces(ctx, params...)
-			if intercept != nil {
-				traces = interceptBatches(traces, intercept)
-			}
+			traces := qs.getTraces(ctx, qs.traceReader, params, false, intercept)
 			for batch, err := range computeSummaries(traces, qs.adjuster) {
 				if err != nil {
 					yield(PageChunk[[]tracestore.TraceSummary]{}, err)
@@ -591,6 +600,8 @@ func (qs QueryService) GetDependencies(ctx context.Context, endTs time.Time, loo
 	})
 }
 
+// receiveTraces adjusts the traces of seq unless rawTraces is set, yields them, and returns the
+// IDs of the traces it saw and whether the consumer asked for more. seq must already be capped.
 func (qs QueryService) receiveTraces(
 	seq iter.Seq2[[]ptrace.Traces, error],
 	yield func([]ptrace.Traces, error) bool,
@@ -599,7 +610,7 @@ func (qs QueryService) receiveTraces(
 	foundTraceIDs := make(map[pcommon.TraceID]struct{})
 	proceed := true
 
-	processTraces := func(traces []ptrace.Traces, err error) bool {
+	seq(func(traces []ptrace.Traces, err error) bool {
 		if err != nil {
 			proceed = yield(nil, err)
 			return proceed
@@ -615,15 +626,87 @@ func (qs QueryService) receiveTraces(
 		}
 		proceed = yield(traces, nil)
 		return proceed
-	}
-
-	if rawTraces {
-		seq(processTraces)
-	} else {
-		jptrace.AggregateTracesWithLimit(seq, qs.options.MaxTraceSize)(func(trace ptrace.Traces, err error) bool {
-			return processTraces([]ptrace.Traces{trace}, err)
-		})
-	}
+	})
 
 	return foundTraceIDs, proceed
+}
+
+// capTraces bounds every trace of seq to MaxTraceSize spans: aggregated into whole traces, or
+// passed through as storage chunked them when rawTraces is set. Once a trace is full and storage
+// has more of it, reading seq stops, which ends the storage query; traces seq would have yielded
+// after it are not read. If cut is not nil, it is set when reading seq stopped for that reason,
+// or because the consumer stopped.
+func (qs QueryService) capTraces(
+	seq iter.Seq2[[]ptrace.Traces, error],
+	rawTraces bool,
+	cut *bool,
+) iter.Seq2[[]ptrace.Traces, error] {
+	if cut != nil {
+		seq = trackCut(seq, cut)
+	}
+	if rawTraces {
+		return jptrace.LimitTraces(seq, qs.options.MaxTraceSize)
+	}
+	return func(yield func([]ptrace.Traces, error) bool) {
+		jptrace.AggregateTracesWithLimit(seq, qs.options.MaxTraceSize)(func(trace ptrace.Traces, err error) bool {
+			if err != nil {
+				return yield(nil, err)
+			}
+			return yield([]ptrace.Traces{trace}, nil)
+		})
+	}
+}
+
+// trackCut sets cut when the consumer of seq stops it after a batch rather than after an error.
+func trackCut(seq iter.Seq2[[]ptrace.Traces, error], cut *bool) iter.Seq2[[]ptrace.Traces, error] {
+	return func(yield func([]ptrace.Traces, error) bool) {
+		seq(func(traces []ptrace.Traces, err error) bool {
+			if yield(traces, err) {
+				return true
+			}
+			if err == nil {
+				*cut = true
+			}
+			return false
+		})
+	}
+}
+
+// getTraces reads traceIDs from reader through capTraces. A capped read ends at the first trace
+// that exceeds MaxTraceSize, so when that happens the trace IDs it did not return are read again,
+// one per reader call, so that one oversized trace does not hide the others. A read of a single
+// trace ID is never repeated, so reader is called at most once more per trace ID.
+func (qs QueryService) getTraces(
+	ctx context.Context,
+	reader tracestore.Reader,
+	traceIDs []tracestore.GetTraceParams,
+	rawTraces bool,
+	intercept func(iter.Seq2[[]ptrace.Traces, error]) iter.Seq2[[]ptrace.Traces, error],
+) iter.Seq2[[]ptrace.Traces, error] {
+	return func(yield func([]ptrace.Traces, error) bool) {
+		found := make(map[pcommon.TraceID]struct{})
+		read := func(ids []tracestore.GetTraceParams, cut *bool) bool {
+			for traces, err := range qs.capTraces(intercept(reader.GetTraces(ctx, ids...)), rawTraces, cut) {
+				for _, trace := range traces {
+					found[jptrace.GetTraceID(trace)] = struct{}{}
+				}
+				if !yield(traces, err) {
+					return false
+				}
+			}
+			return true
+		}
+		var cut bool
+		if !read(traceIDs, &cut) || !cut || len(traceIDs) < 2 {
+			return
+		}
+		for _, id := range traceIDs {
+			if _, ok := found[id.TraceID]; ok {
+				continue
+			}
+			if !read([]tracestore.GetTraceParams{id}, nil) {
+				return
+			}
+		}
+	}
 }
