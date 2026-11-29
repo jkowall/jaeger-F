@@ -20,11 +20,11 @@ func TestDefaultQueryOptions(t *testing.T) {
 	require.False(t, qo.AI.HasValue())
 	aiCfg := qo.AI.GetOrInsertDefault()
 	require.NotNil(t, aiCfg)
-	require.Equal(t, jaegerai.DefaultAgentURL, aiCfg.AgentURL)
+	require.Empty(t, aiCfg.AgentURL, "an ai block must name its agent to mount the chat gateway")
 	require.Equal(t, jaegerai.DefaultMaxRequestBodySize, aiCfg.MaxRequestBodySize)
 	require.Equal(t, jaegerai.DefaultHealthCheckInterval, aiCfg.HealthCheckInterval)
 	require.Equal(t, jaegerai.DefaultHealthCheckTimeout, aiCfg.HealthCheckTimeout)
-	require.NoError(t, aiCfg.Validate())
+	require.EqualError(t, aiCfg.Validate(), "ai requires agent_url (AI chat) or mcp (telemetry MCP tools)")
 
 	require.False(t, qo.OTLPProxy.HasValue())
 	otlpCfg := qo.OTLPProxy.GetOrInsertDefault()

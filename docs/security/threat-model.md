@@ -57,11 +57,9 @@ The query extension serves, on one HTTP port and one gRPC port:
 - `GET` and `POST` MCP at `/api/ai/mcp/` when `ai.mcp` is set. The embedded
   config sets `mcp: {}`, so this is on by default.
 - `/api/ai/chat` and a turn-scoped `/api/ai/mcp/<id>/` when `ai.agent_url` is
-  non-empty. `DefaultQueryOptions` seeds `agent_url` with
-  `ws://localhost:16688`. A partial `ai:` block is unmarshaled onto that
-  seed, so omitting `agent_url` keeps it. The embedded `ai.mcp: {}` block
-  therefore mounts chat and the turn-scoped route as well. Clearing them
-  requires `agent_url: ""`. `cmd/jaeger/config.yaml` sets the same URL
+  non-empty. `DefaultQueryOptions` leaves `agent_url` empty, so an `ai:`
+  block that omits it, such as the embedded `ai.mcp: {}`, does not mount
+  these routes. `cmd/jaeger/config.yaml` sets `ws://localhost:16688`
   explicitly.
 - `/api/otlp/v1/*`, a reverse proxy to a fixed OTLP HTTP target, only when
   `otlp_proxy` is set. The embedded config does not set it.
@@ -113,7 +111,7 @@ tools. They are not the query or ingest path.
 | **B2: Pipeline → storage** | Spans and credentials | The storage client uses the backend's own TLS and auth settings. The embedded config uses memory and sends nothing off-box. |
 | **B3: Storage → query** | Trace reads | Same client credentials as B2. Separate read and write endpoints exist for the gRPC storage client (`writer`). Cassandra keyspaces can be split. There is no built-in read-only mode for every backend. |
 | **B4: Query/UI → users** | HTTP and gRPC | TLS and `auth.authenticator` are collector server settings and are unset by default. The same `auth.authenticator` setting applies to `remote_sampling` HTTP/gRPC and to the `remote_storage` extension's gRPC server. The standalone `jaeger-remote-storage` binary cannot use an authenticator (see T5). The shipped server authenticator is `basicauth` (htpasswd). `sigv4auth` is a client authenticator for outbound AWS calls, not a listener authenticator. |
-| **B5: Query → MCP and AI clients** | Trace data and tool calls | `/api/ai/mcp/`, `/api/ai/chat`, and `/api/ai/mcp/<id>/` are on the query HTTP mux in the embedded config, because `ai.mcp: {}` keeps the default `agent_url`. None of them has a second authenticator. Chat dials that WebSocket and can announce the turn-scoped MCP URL to the sidecar. |
+| **B5: Query → MCP and AI clients** | Trace data and tool calls | `/api/ai/mcp/` is on the query HTTP mux in the embedded config. `/api/ai/chat` and `/api/ai/mcp/<id>/` join it when `ai.agent_url` is set. None of them has a second authenticator unless `ai.auth` is set. Chat dials that WebSocket and can announce the turn-scoped MCP URL to the sidecar. |
 | **B6: Browser rendering** | Span data and uploaded JSON | The UI renders stored traces and files dropped on the search page. See T7 and T8. |
 | **B7: Debug listeners** | Process internals | Embedded config enables `healthcheckv2`, `expvar`, and `zpages` on `JAEGER_LISTEN_HOST`. `cmd/jaeger/config.yaml` also enables `pprof` on `0.0.0.0:1777`. Query gRPC registers server reflection. |
 
@@ -295,11 +293,10 @@ Jaeger does not detect that.
 `ai.agent_headers`. The chat body limit defaults to 1 MiB. The gateway
 also mounts `/api/ai/mcp/<id>/` on the same MCP server and can dispatch
 per-turn UI tools into the browser session that opened the chat. Anyone who
-can reach the query port can open these routes. The embedded all-in-one
-`ai:` block does not clear `agent_url`, so the factory default
-`ws://localhost:16688` stays and these routes are mounted.
-`cmd/jaeger/config.yaml` sets that same URL explicitly and also enables
-`otlp_proxy`. Set `agent_url: ""` for MCP without chat.
+can reach the query port can open these routes when they are mounted.
+They are mounted only when `ai.agent_url` is set. The embedded all-in-one
+`ai:` block does not set it. `cmd/jaeger/config.yaml` sets
+`ws://localhost:16688` explicitly and also enables `otlp_proxy`.
 
 ### T10: OTLP proxy and debug ports
 
@@ -340,10 +337,10 @@ These follow the settings above. They are not a new policy.
    including MCP, unless `http.tls` and `http.auth` (or a proxy in front)
    are configured. `basicauth` is the server authenticator shipped in the
    binary. Remove `ai.mcp` when no MCP client should be able to query.
-2. The embedded `ai:` block keeps `agent_url: ws://localhost:16688`, so
-   chat and the turn-scoped MCP route are on unless `agent_url` is set
-   to `""`. Set `otlp_proxy` only when that path should be reachable by
-   everyone who can reach the query port.
+2. Set `ai.agent_url` only when the chat gateway should be on, and set
+   `ai.auth` with it unless everyone who can reach the query port may
+   drive the agent. Set `otlp_proxy` only when that path should be
+   reachable by everyone who can reach the query port.
 3. Leave receivers on localhost, or set TLS and `auth`, before binding them
    beyond the host. Do not rely on UDP Thrift for a confidential ingest path.
 4. Set storage TLS and credentials in the backend block. Do not copy the

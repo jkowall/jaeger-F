@@ -82,7 +82,6 @@ func DefaultQueryOptions() QueryOptions {
 	return QueryOptions{
 		MaxClockSkewAdjust: 0, // disabled by default
 		AI: configoptional.Default(jaegerai.Config{
-			AgentURL:            jaegerai.DefaultAgentURL,
 			MaxRequestBodySize:  jaegerai.DefaultMaxRequestBodySize,
 			HealthCheckInterval: jaegerai.DefaultHealthCheckInterval,
 			HealthCheckTimeout:  jaegerai.DefaultHealthCheckTimeout,
