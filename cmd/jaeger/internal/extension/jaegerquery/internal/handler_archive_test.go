@@ -20,13 +20,25 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
 )
 
+func TestArchiveTrace_RefusedWithoutAuthenticator(t *testing.T) {
+	archiveReader := &tracestoremocks.Reader{}
+	archiveWriter := &tracestoremocks.Writer{}
+	withTestServer(t, func(ts *testServer) {
+		var response structuredResponse
+		err := postJSON(ts.server.URL+"/api/archive/"+mockTraceID.String()+"?start=1&end=2", []string{}, &response)
+		require.EqualError(t, err, `403 error from server: {"data":null,"total":0,"limit":0,"offset":0,"errors":[{"code":403,"msg":"archiving traces requires an authenticator on the query server"}]}`+"\n")
+		ts.traceReader.AssertNotCalled(t, "GetTraces", mock.Anything, mock.Anything)
+		archiveWriter.AssertNotCalled(t, "WriteTraces", mock.Anything, mock.Anything)
+	}, querysvc.QueryServiceOptions{ArchiveTraceReader: archiveReader, ArchiveTraceWriter: archiveWriter})
+}
+
 // Test failure in parsing trace ID.
 func TestArchiveTrace_BadTraceID(t *testing.T) {
 	withTestServer(t, func(ts *testServer) {
 		var response structuredResponse
 		err := postJSON(ts.server.URL+"/api/archive/badtraceid", []string{}, &response)
 		require.Error(t, err)
-	}, querysvc.QueryServiceOptions{})
+	}, querysvc.QueryServiceOptions{}, HandlerOptions.AllowArchive(true))
 }
 
 // Test return of 404 when trace is not found in APIHandler.archive
@@ -43,7 +55,7 @@ func TestArchiveTrace_TraceNotFound(t *testing.T) {
 		var response structuredResponse
 		err := postJSON(ts.server.URL+"/api/archive/"+mockTraceID.String(), []string{}, &response)
 		require.EqualError(t, err, `404 error from server: {"data":null,"total":0,"limit":0,"offset":0,"errors":[{"code":404,"msg":"trace not found"}]}`+"\n")
-	}, querysvc.QueryServiceOptions{ArchiveTraceReader: mockReader, ArchiveTraceWriter: mockWriter})
+	}, querysvc.QueryServiceOptions{ArchiveTraceReader: mockReader, ArchiveTraceWriter: mockWriter}, HandlerOptions.AllowArchive(true))
 }
 
 func TestArchiveTrace_NoStorage(t *testing.T) {
@@ -51,7 +63,7 @@ func TestArchiveTrace_NoStorage(t *testing.T) {
 		var response structuredResponse
 		err := postJSON(ts.server.URL+"/api/archive/"+mockTraceID.String(), []string{}, &response)
 		require.EqualError(t, err, `500 error from server: {"data":null,"total":0,"limit":0,"offset":0,"errors":[{"code":500,"msg":"archive span storage was not configured"}]}`+"\n")
-	}, querysvc.QueryServiceOptions{})
+	}, querysvc.QueryServiceOptions{}, HandlerOptions.AllowArchive(true))
 }
 
 func TestArchiveTrace_Success(t *testing.T) {
@@ -64,7 +76,7 @@ func TestArchiveTrace_Success(t *testing.T) {
 		var response structuredResponse
 		err := postJSON(ts.server.URL+"/api/archive/"+mockTraceID.String(), []string{}, &response)
 		require.NoError(t, err)
-	}, querysvc.QueryServiceOptions{ArchiveTraceWriter: mockWriter})
+	}, querysvc.QueryServiceOptions{ArchiveTraceWriter: mockWriter}, HandlerOptions.AllowArchive(true))
 }
 
 func TestArchiveTrace_SuccessWithTimeWindow(t *testing.T) {
@@ -84,7 +96,7 @@ func TestArchiveTrace_SuccessWithTimeWindow(t *testing.T) {
 		var response structuredTraceResponse
 		err := postJSON(ts.server.URL+"/api/archive/"+mockTraceID.String()+"?start=1&end=2", []string{}, &response)
 		require.NoError(t, err)
-	}, querysvc.QueryServiceOptions{ArchiveTraceWriter: mockWriter})
+	}, querysvc.QueryServiceOptions{ArchiveTraceWriter: mockWriter}, HandlerOptions.AllowArchive(true))
 }
 
 func TestArchiveTrace_WriteErrors(t *testing.T) {
@@ -97,7 +109,7 @@ func TestArchiveTrace_WriteErrors(t *testing.T) {
 		var response structuredResponse
 		err := postJSON(ts.server.URL+"/api/archive/"+mockTraceID.String(), []string{}, &response)
 		require.EqualError(t, err, `500 error from server: {"data":null,"total":0,"limit":0,"offset":0,"errors":[{"code":500,"msg":"cannot save"}]}`+"\n")
-	}, querysvc.QueryServiceOptions{ArchiveTraceWriter: mockWriter})
+	}, querysvc.QueryServiceOptions{ArchiveTraceWriter: mockWriter}, HandlerOptions.AllowArchive(true))
 }
 
 func TestArchiveTrace_BadTimeWindow(t *testing.T) {
@@ -123,7 +135,7 @@ func TestArchiveTrace_BadTimeWindow(t *testing.T) {
 				require.Error(t, err)
 				require.ErrorContains(t, err, "400 error from server")
 				require.ErrorContains(t, err, "unable to parse param")
-			}, querysvc.QueryServiceOptions{ArchiveTraceWriter: mockWriter})
+			}, querysvc.QueryServiceOptions{ArchiveTraceWriter: mockWriter}, HandlerOptions.AllowArchive(true))
 		})
 	}
 }
@@ -143,7 +155,7 @@ func TestArchiveTrace_Base64TraceID(t *testing.T) {
 		err := postJSON(ts.server.URL+`/api/archive/AAAAAAAAAP%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2Fw==`, []string{}, &response)
 		require.NoError(t, err)
 		assert.Empty(t, response.Errors)
-	}, querysvc.QueryServiceOptions{ArchiveTraceWriter: mockWriter})
+	}, querysvc.QueryServiceOptions{ArchiveTraceWriter: mockWriter}, HandlerOptions.AllowArchive(true))
 }
 
 func TestArchiveTrace_BadRawTracesFlag(t *testing.T) {
@@ -153,5 +165,5 @@ func TestArchiveTrace_BadRawTracesFlag(t *testing.T) {
 		require.Error(t, err)
 		require.ErrorContains(t, err, "400 error from server")
 		require.ErrorContains(t, err, "unable to parse param 'raw'")
-	}, querysvc.QueryServiceOptions{ArchiveTraceWriter: &tracestoremocks.Writer{}})
+	}, querysvc.QueryServiceOptions{ArchiveTraceWriter: &tracestoremocks.Writer{}}, HandlerOptions.AllowArchive(true))
 }

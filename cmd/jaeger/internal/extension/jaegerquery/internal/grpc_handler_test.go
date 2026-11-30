@@ -160,6 +160,7 @@ func newGRPCServer(t *testing.T, q *querysvc.QueryService, logger *zap.Logger, t
 		NowFn: func() time.Time {
 			return now
 		},
+		AllowArchive: true,
 	})
 	api_v2.RegisterQueryServiceServer(grpcServer, grpcHandler)
 
@@ -363,9 +364,27 @@ func TestArchiveTraceEmptyTraceFailureGRPC(t *testing.T) {
 
 // test from GRPCHandler and not grpcClient as Generated Go client panics with `nil` request
 func TestArchiveTraceNilRequestOnHandlerGRPC(t *testing.T) {
-	grpcHandler := &GRPCHandler{}
+	grpcHandler := &GRPCHandler{allowArchive: true}
 	_, err := grpcHandler.ArchiveTrace(context.Background(), nil)
 	require.EqualError(t, err, errNilRequest.Error())
+}
+
+func TestArchiveTraceRefusedWithoutAuthenticatorGRPC(t *testing.T) {
+	traceReader := &tracestoremocks.Reader{}
+	archiveWriter := &tracestoremocks.Writer{}
+	q := querysvc.NewQueryService(traceReader, &depsmocks.Reader{}, querysvc.QueryServiceOptions{
+		ArchiveTraceReader: &tracestoremocks.Reader{},
+		ArchiveTraceWriter: archiveWriter,
+	})
+	grpcHandler := NewGRPCHandler(q, GRPCHandlerOptions{})
+	_, err := grpcHandler.ArchiveTrace(context.Background(), &api_v2.ArchiveTraceRequest{
+		TraceID:   mockTraceID,
+		StartTime: time.Unix(1, 0),
+		EndTime:   time.Unix(2, 0),
+	})
+	assertGRPCError(t, err, codes.PermissionDenied, "archiving traces requires an authenticator")
+	traceReader.AssertNotCalled(t, "GetTraces", mock.Anything, mock.Anything)
+	archiveWriter.AssertNotCalled(t, "WriteTraces", mock.Anything, mock.Anything)
 }
 
 func TestArchiveTraceFailureGRPC(t *testing.T) {

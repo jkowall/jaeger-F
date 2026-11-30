@@ -30,7 +30,13 @@ import (
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
+	"github.com/jaegertracing/jaeger-idl/model/v1"
+	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 	app "github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/jaegerai"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
@@ -767,4 +773,99 @@ func TestServerStartWiresSearchCapability(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestServerArchiveRequiresAuthenticator checks that archive storage is only
+// offered to the UI, and only accepted silently, when the query servers have
+// an authenticator configured.
+func TestServerArchiveRequiresAuthenticator(t *testing.T) {
+	authID := component.MustNewID("archive_auth")
+	tests := []struct {
+		name         string
+		withAuth     bool
+		expectedCaps string
+	}{
+		{name: "without authenticator", withAuth: false, expectedCaps: `"archiveStorage":false`},
+		{name: "with authenticator", withAuth: true, expectedCaps: `"archiveStorage":true`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			logger, logBuf := testutils.NewLogger()
+			host := storagetest.NewStorageHost().
+				WithExtension(jaegerstorage.ID, fakeStorageExt{}).
+				WithExtension(authID, admitAllAuthenticator{})
+			cfg := &Config{
+				QueryOptions: app.QueryOptions{
+					HTTP: confighttp.ServerConfig{
+						NetAddr: confignet.AddrConfig{Endpoint: "localhost:0", Transport: confignet.TransportTypeTCP},
+					},
+					GRPC: configgrpc.ServerConfig{
+						NetAddr: confignet.AddrConfig{Endpoint: "localhost:0", Transport: confignet.TransportTypeTCP},
+					},
+				},
+				Storage: Storage{TracesPrimary: "some_store", TracesArchive: "archive_store"},
+			}
+			if test.withAuth {
+				cfg.HTTP.Auth = configoptional.Some(confighttp.AuthConfig{
+					Config: configauth.Config{AuthenticatorID: authID},
+				})
+				cfg.GRPC.Auth = configoptional.Some(configauth.Config{AuthenticatorID: authID})
+			}
+			srv := newServer(cfg, component.TelemetrySettings{
+				Logger:         logger,
+				MeterProvider:  noopmetric.NewMeterProvider(),
+				TracerProvider: nooptrace.NewTracerProvider(),
+			})
+			require.NoError(t, srv.Start(t.Context(), host))
+			t.Cleanup(func() { require.NoError(t, srv.Shutdown(t.Context())) })
+
+			var body string
+			require.Eventually(t, func() bool {
+				resp, err := http.Get(fmt.Sprintf("http://%s/", srv.server.HTTPAddr()))
+				if err != nil {
+					return false
+				}
+				defer resp.Body.Close()
+				b, err := io.ReadAll(resp.Body)
+				if err != nil || resp.StatusCode != http.StatusOK {
+					return false
+				}
+				body = string(b)
+				return true
+			}, 10*time.Second, 100*time.Millisecond, "server not started")
+
+			assert.Contains(t, body, test.expectedCaps)
+			if test.withAuth {
+				assert.NotContains(t, logBuf.String(), "Archive writes")
+			} else {
+				assert.Contains(t, logBuf.String(), "Archive writes over HTTP are refused")
+				assert.Contains(t, logBuf.String(), "Archive writes over gRPC are refused")
+
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+					fmt.Sprintf("http://%s/api/archive/%s", srv.server.HTTPAddr(), "0000000000000001"), http.NoBody)
+				require.NoError(t, err)
+				resp, err := http.DefaultClient.Do(req)
+				require.NoError(t, err)
+				require.NoError(t, resp.Body.Close())
+				assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+
+				conn, err := grpc.NewClient(srv.server.GRPCAddr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, conn.Close()) })
+				_, err = api_v2.NewQueryServiceClient(conn).ArchiveTrace(t.Context(), &api_v2.ArchiveTraceRequest{
+					TraceID: model.NewTraceID(0, 1),
+				})
+				assert.Equal(t, codes.PermissionDenied, status.Code(err))
+			}
+		})
+	}
+}
+
+type admitAllAuthenticator struct {
+	component.StartFunc
+	component.ShutdownFunc
+}
+
+func (admitAllAuthenticator) Authenticate(ctx context.Context, _ map[string][]string) (context.Context, error) {
+	return ctx, nil
 }
