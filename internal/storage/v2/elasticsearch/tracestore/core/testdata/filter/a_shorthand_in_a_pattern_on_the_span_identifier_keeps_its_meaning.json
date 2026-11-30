@@ -2,6 +2,7 @@
   "regexp": {
     "spanID": {
       "flags": "NONE",
+      "max_determinized_states": 100,
       "value": "([^0-9]+)"
     }
   }

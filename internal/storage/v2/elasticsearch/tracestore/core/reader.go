@@ -417,6 +417,11 @@ func validateQuery(p dbmodel.TraceQueryParameters) error {
 	if p.DurationMin != 0 && p.DurationMax != 0 && p.DurationMin > p.DurationMax {
 		return ErrDurationMinGreaterThanMax
 	}
+	for _, v := range p.Tags {
+		if err := checkTagPatternCost(v); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -492,6 +497,9 @@ func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery dbmod
 	})
 	if err != nil {
 		s.logger.Info("es search services failed", zap.Any("traceQuery", traceQuery), zap.Error(err))
+		if isPatternTooComplexError(err) {
+			return nil, errPatternTooComplex
+		}
 		return nil, fmt.Errorf("search services failed: %w", err)
 	}
 	if searchResult.Aggregations == nil {
@@ -623,14 +631,14 @@ func (*SpanReader) buildNestedQuery(field string, k string, v string) esquery.Qu
 	keyField := fmt.Sprintf("%s.%s", field, tagKeyField)
 	valueField := fmt.Sprintf("%s.%s", field, tagValueField)
 	keyQuery := esquery.NewMatchQuery(keyField, k)
-	valueQuery := esquery.NewRegexpQuery(valueField, v).Flags("NONE")
+	valueQuery := regexpQuery(valueField, v)
 	tagBoolQuery := esquery.NewBoolQuery().Must(keyQuery, valueQuery)
 	return esquery.NewNestedQuery(field, tagBoolQuery)
 }
 
 func (*SpanReader) buildObjectQuery(field string, k string, v string) esquery.Query {
 	keyField := fmt.Sprintf("%s.%s", field, k)
-	keyQuery := esquery.NewRegexpQuery(keyField, v).Flags("NONE")
+	keyQuery := regexpQuery(keyField, v)
 	return esquery.NewBoolQuery().Must(keyQuery)
 }
 
