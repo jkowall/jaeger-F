@@ -8,13 +8,18 @@ runs:
   steps:
     - name: Ensure PR is not on main branch
       shell: bash
+      env:
+        REPO: ${{ github.repository }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        HEAD_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        HEAD_REF: ${{ github.event.pull_request.head.ref }}
       run: |
-        echo "Repo: ${{ github.repository }}"
-        echo "Head Repo: ${{ github.event.pull_request.head.repo.full_name }}"
-        echo "Forked: ${{ github.event.pull_request.head.repo.fork }}"
-        echo "Branch: ${{ github.event.pull_request.head.ref }}"
+        echo "Repo: ${REPO}"
+        echo "Head Repo: ${HEAD_REPO}"
+        echo "Forked: ${HEAD_FORK}"
+        echo "Branch: ${HEAD_REF}"
 
-        if [ "${{ github.event.pull_request.head.repo.fork }}" == "true" ] && [ "${{ github.event.pull_request.head.ref }}" == 'main' ]; then
+        if [ "${HEAD_FORK}" == "true" ] && [ "${HEAD_REF}" == 'main' ]; then
           echo "Error 🛑: PRs from the main branch of forked repositories are not allowed."
           echo "  Please create a named branch and resubmit the PR."
           echo "  See https://github.com/jaegertracing/jaeger/blob/main/CONTRIBUTING_GUIDELINES.md#branches"

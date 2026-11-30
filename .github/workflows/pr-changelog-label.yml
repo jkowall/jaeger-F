@@ -31,6 +31,8 @@ jobs:
         if: |
           github.event_name != 'merge_group' &&
           contains(join(github.event.pull_request.labels.*.name, ','), 'changelog:') == false
+        env:
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ', ') }}
         run: |
-          echo "::error::Pull request is missing a required 'changelog:' label. Found labels: ${{ join(github.event.pull_request.labels.*.name, ', ') }}"
+          echo "::error::Pull request is missing a required 'changelog:' label. Found labels: ${PR_LABELS}"
           exit 1
