@@ -79,6 +79,25 @@ func TestDependencyReader(t *testing.T) {
 	})
 }
 
+func TestDependencyReaderStopsWhenContextIsDone(t *testing.T) {
+	runFactoryTest(t, func(_ testing.TB, sw spanstore.Writer, dr dependencystore.Reader) {
+		s := model.Span{
+			TraceID:       model.TraceID{Low: 1, High: 1},
+			SpanID:        model.SpanID(1),
+			OperationName: "operation-a",
+			Process:       &model.Process{ServiceName: "service-a"},
+			StartTime:     time.Now().Add(-time.Minute),
+		}
+		require.NoError(t, sw.WriteSpan(context.Background(), &s))
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		links, err := dr.GetDependencies(ctx, time.Now(), time.Hour)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, links)
+	})
+}
+
 func TestDependencyReaderReadsAllTracesInWindow(t *testing.T) {
 	runFactoryTest(t, func(_ testing.TB, sw spanstore.Writer, dr dependencystore.Reader) {
 		start := time.Now().Add(-time.Minute)
