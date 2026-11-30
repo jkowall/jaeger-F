@@ -92,10 +92,10 @@ var ClickHouseHoistedAttributes = []ch.HoistedAttribute{
 func RecreateClickHouseDatabase(t *testing.T, name string) {
 	t.Helper()
 	conn, err := clickhouse.Open(&clickhouse.Options{
-		Addr: []string{"127.0.0.1:9000"},
+		Addr: []string{ClickHouseAddress()},
 		Auth: clickhouse.Auth{
-			Username: "default",
-			Password: "password",
+			Username: ClickHouseUsername,
+			Password: ClickHousePassword(),
 		},
 	})
 	require.NoError(t, err)
