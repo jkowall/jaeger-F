@@ -1520,3 +1520,14 @@ func TestReaderRequestSnapshots(t *testing.T) {
 	snapshottest.AssertByVersion(t, "testdata/find_trace_ids", findTraceIDs)
 	snapshottest.AssertByVersion(t, "testdata/get_traces", getTraces)
 }
+
+func TestSpanReader_buildTagQueryWithoutUsableDotReplacement(t *testing.T) {
+	reader := NewSpanReader(SpanReaderParams{TagDotReplacement: ""})
+	source, err := reader.buildTagQuery("http.method", "GET").Source()
+	require.NoError(t, err)
+	body, err := json.Marshal(source)
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), `"tag.`)
+	assert.NotContains(t, string(body), `"process.tag.`)
+	assert.Contains(t, string(body), `"tags.key":{"query":"http.method"}`)
+}
