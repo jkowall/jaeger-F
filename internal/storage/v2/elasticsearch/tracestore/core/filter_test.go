@@ -925,3 +925,32 @@ func TestBuildFilterQueryRefusalFromWithin(t *testing.T) {
 		})
 	}
 }
+
+// TestBuildFilterQueryFlattenedFieldPerKey gives a key spelling the dot replacement a field of
+// its own, and searches a key the replacement cannot flatten only where the writer keeps it.
+func TestBuildFilterQueryFlattenedFieldPerKey(t *testing.T) {
+	var p builder.Predicate
+	fields := func(t *testing.T, replacement string, filter *expression.Call) []string {
+		reader := NewSpanReader(SpanReaderParams{TagDotReplacement: replacement})
+		query, err := reader.buildFilterQuery(filter)
+		require.NoError(t, err)
+		source, err := query.Source()
+		require.NoError(t, err)
+		body, err := json.Marshal(source)
+		require.NoError(t, err)
+		var found []string
+		for _, field := range []string{`tag.http@method`, `tag.http\\@method`, `tag.httpmethod`} {
+			if strings.Contains(string(body), `"`+field+`"`) {
+				found = append(found, field)
+			}
+		}
+		return found
+	}
+
+	assert.Equal(t, []string{`tag.http@method`}, fields(t, "@", p.Span().Attr("http.method").Eq("GET")))
+	assert.Equal(t, []string{`tag.http\\@method`}, fields(t, "@", p.Span().Attr("http@method").Eq("GET")))
+	assert.Equal(t, []string{`tag.http\\@method`}, fields(t, "@", p.Span().Attr("http@method").Exists()))
+	assert.Empty(t, fields(t, "", p.Span().Attr("http.method").Eq("GET")))
+	assert.Empty(t, fields(t, "", p.Span().Attr("http.method").Exists()))
+	assert.Equal(t, []string{`tag.httpmethod`}, fields(t, "", p.Span().Attr("httpmethod").Exists()))
+}

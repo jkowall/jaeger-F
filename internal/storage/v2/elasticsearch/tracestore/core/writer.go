@@ -10,7 +10,6 @@ import (
 	"errors"
 	"hash/fnv"
 	"strconv"
-	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -29,15 +28,15 @@ import (
 // the factory. Which one is not the writer's concern; it assembles the batch and
 // hands it over the same way regardless.
 type SpanWriter struct {
-	batchWriter       esclient.BatchWriter
-	serviceOp         *ServiceOperationStorage
-	logger            *zap.Logger
-	writerMetrics     *spanstoremetrics.WriteMetrics
-	spanRotation      indices.Rotation
-	serviceRotation   indices.Rotation
-	allTagsAsFields   bool
-	tagDotReplacement string
-	tagKeysAsFields   map[string]bool
+	batchWriter     esclient.BatchWriter
+	serviceOp       *ServiceOperationStorage
+	logger          *zap.Logger
+	writerMetrics   *spanstoremetrics.WriteMetrics
+	spanRotation    indices.Rotation
+	serviceRotation indices.Rotation
+	allTagsAsFields bool
+	dotReplacer     dbmodel.DotReplacer
+	tagKeysAsFields map[string]bool
 }
 
 // Writer is a DB-Level abstraction which directly deals with database level operations
@@ -76,15 +75,15 @@ func NewSpanWriter(p SpanWriterParams) *SpanWriter {
 	}
 
 	return &SpanWriter{
-		batchWriter:       p.BatchWriter,
-		serviceOp:         p.ServiceOperations,
-		logger:            p.Logger,
-		writerMetrics:     spanstoremetrics.NewWriter(p.MetricsFactory, "spans"),
-		spanRotation:      p.SpanRotation,
-		serviceRotation:   p.ServiceRotation,
-		tagKeysAsFields:   tags,
-		allTagsAsFields:   p.AllTagsAsFields,
-		tagDotReplacement: p.TagDotReplacement,
+		batchWriter:     p.BatchWriter,
+		serviceOp:       p.ServiceOperations,
+		logger:          p.Logger,
+		writerMetrics:   spanstoremetrics.NewWriter(p.MetricsFactory, "spans"),
+		spanRotation:    p.SpanRotation,
+		serviceRotation: p.ServiceRotation,
+		tagKeysAsFields: tags,
+		allTagsAsFields: p.AllTagsAsFields,
+		dotReplacer:     dbmodel.NewDotReplacer(p.TagDotReplacement),
 	}
 }
 
@@ -301,14 +300,19 @@ func (s *SpanWriter) splitElevatedTags(keyValues []dbmodel.KeyValue) ([]dbmodel.
 	var tagsMap map[string]any
 	var kvs []dbmodel.KeyValue
 	for _, kv := range keyValues {
-		if canElevate(kv) && (s.allTagsAsFields || s.tagKeysAsFields[kv.Key]) {
-			if tagsMap == nil {
-				tagsMap = map[string]any{}
-			}
-			tagsMap[strings.ReplaceAll(kv.Key, ".", s.tagDotReplacement)] = kv.Value
-		} else {
+		if !canElevate(kv) || (!s.allTagsAsFields && !s.tagKeysAsFields[kv.Key]) {
 			kvs = append(kvs, kv)
+			continue
 		}
+		field, ok := s.dotReplacer.ReplaceDot(kv.Key)
+		if !ok {
+			kvs = append(kvs, kv)
+			continue
+		}
+		if tagsMap == nil {
+			tagsMap = map[string]any{}
+		}
+		tagsMap[field] = kv.Value
 	}
 	if kvs == nil {
 		kvs = make([]dbmodel.KeyValue, 0)

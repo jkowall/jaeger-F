@@ -15,6 +15,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/indices"
 	esquery "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/query"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core/dbmodel"
 )
 
 // These constants define the specific names of aggregations used within Elasticsearch
@@ -56,9 +57,7 @@ func (q *QueryBuilder) BuildBoolQuery(params metricstore.BaseQueryParameters, ti
 	serviceNameQuery := esquery.NewTermsQuery("process.serviceName", buildInterfaceSlice(params.ServiceNames)...)
 	boolQuery.Filter(serviceNameQuery)
 
-	spanKindField := strings.ReplaceAll(model.SpanKindKey, ".", q.cfg.ResolvedTagsAsFields().DotReplacement)
-	spanKindQuery := esquery.NewTermsQuery("tag."+spanKindField, buildInterfaceSlice(normalizeSpanKinds(params.SpanKinds))...)
-	boolQuery.Filter(spanKindQuery)
+	boolQuery.Filter(q.buildSpanKindQuery(params.SpanKinds))
 
 	// Add additional terms queries if provided
 	for _, termQuery := range termsQueries {
@@ -72,6 +71,21 @@ func (q *QueryBuilder) BuildBoolQuery(params metricstore.BaseQueryParameters, ti
 	boolQuery.Filter(rangeQuery)
 
 	return boolQuery
+}
+
+// buildSpanKindQuery matches the span kind where the span writer stores it: the object field
+// it always elevates span.kind to, or the nested tags when the configured dot replacement
+// cannot name a field for a dotted key.
+func (q *QueryBuilder) buildSpanKindQuery(spanKinds []string) esquery.Query {
+	kinds := buildInterfaceSlice(normalizeSpanKinds(spanKinds))
+	dotReplacer := dbmodel.NewDotReplacer(q.cfg.ResolvedTagsAsFields().DotReplacement)
+	if field, ok := dotReplacer.ReplaceDot(model.SpanKindKey); ok {
+		return esquery.NewTermsQuery("tag."+field, kinds...)
+	}
+	return esquery.NewNestedQuery("tags", esquery.NewBoolQuery().Must(
+		esquery.NewTermQuery("tags.key", model.SpanKindKey),
+		esquery.NewTermsQuery("tags.value", kinds...),
+	))
 }
 
 // BuildLatenciesAggQuery constructs the aggregation query for latency metrics.
