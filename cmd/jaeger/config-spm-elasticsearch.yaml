@@ -20,6 +20,10 @@ extensions:
         elasticsearch:
           server_urls:
             - http://elasticsearch:9200
+          auth:
+            basic:
+              username: ${env:ES_USERNAME}
+              password: ${env:ES_PASSWORD}
     metric_backends:
       elasticsearch_trace_storage: *elasticsearch_config
 

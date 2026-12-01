@@ -9,8 +9,11 @@ services:
       - cluster.routing.allocation.disk.threshold_enabled=false
       - http.host=0.0.0.0
       - transport.host=127.0.0.1
-      - xpack.security.enabled=false  # Disable security features
+      - xpack.security.enabled=true
+      # The built-in elastic user's password. It has no default, so export
+      # ES_PASSWORD before starting the stack and give clients the same value.
+      - ELASTIC_PASSWORD=${ES_PASSWORD:?set ES_PASSWORD to the password for the elastic user}
       - xpack.security.http.ssl.enabled=false  # Disable HTTPS
       - xpack.monitoring.enabled=false  # Disable monitoring features
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
