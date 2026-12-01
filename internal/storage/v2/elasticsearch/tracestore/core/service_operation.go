@@ -6,11 +6,11 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash/fnv"
-	"strconv"
 	"time"
 
 	"go.uber.org/zap"
@@ -195,13 +195,17 @@ func aggregationKeys(resp *esclient.SearchResponse, name string) ([]string, erro
 	return keys, nil
 }
 
+// hashCode returns the _id of a service:operation document. Span senders choose
+// both names, and the document is written with an index action that replaces any
+// document already holding the id, so the hash must be collision-resistant: a
+// non-cryptographic hash would let a crafted pair overwrite another pair's document.
 func hashCode(s dbmodel.Service) string {
-	h := fnv.New64a()
+	h := sha256.New()
 	var length [8]byte
 	for _, value := range []string{s.ServiceName, s.OperationName} {
 		binary.BigEndian.PutUint64(length[:], uint64(len(value)))
 		_, _ = h.Write(length[:])
 		_, _ = h.Write([]byte(value))
 	}
-	return strconv.FormatUint(h.Sum64(), 16)
+	return hex.EncodeToString(h.Sum(nil))
 }
