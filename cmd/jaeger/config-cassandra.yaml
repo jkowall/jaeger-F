@@ -47,8 +47,8 @@ extensions:
             servers: ["${env:CASSANDRA_CONTACT_POINTS:-127.0.0.1:9042}"]
             auth:
               basic:
-                username: "cassandra"
-                password: "cassandra"
+                username: "${env:CASSANDRA_USERNAME:-cassandra}"
+                password: "${env:CASSANDRA_PASSWORD:-cassandra}"
             tls:
               insecure: true
           query:
@@ -62,8 +62,8 @@ extensions:
             servers: ["${env:CASSANDRA_CONTACT_POINTS:-127.0.0.1:9042}"]
             auth:
               basic:
-                username: "cassandra"
-                password: "cassandra"
+                username: "${env:CASSANDRA_USERNAME:-cassandra}"
+                password: "${env:CASSANDRA_PASSWORD:-cassandra}"
             tls:
               insecure: true
           query:
