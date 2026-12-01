@@ -37,15 +37,31 @@ func NewTraceWriter(
 	return &TraceWriter{writer: writer}, nil
 }
 
+// WriteTraces writes every span of td. A span whose operation is refused by
+// the operation catalog is still stored and indexed. When those refusals are
+// the only failures, they are returned as a *tracestore.RejectedSpansError that
+// names no spans, so a caller that acknowledges such an error (the dead-letter
+// connector) does not retry a batch that would be refused the same way again.
 func (t *TraceWriter) WriteTraces(_ context.Context, td ptrace.Traces) error {
 	dbSpans := ToDBModel(td)
-	var errs error
+	var errs, catalogErrs error
 	for i := range dbSpans {
-		if err := t.writer.WriteSpan(&dbSpans[i]); err != nil {
+		err := t.writer.WriteSpan(&dbSpans[i])
+		switch {
+		case err == nil:
+		case errors.Is(err, spanstore.ErrOperationNotCataloged):
+			catalogErrs = errors.Join(catalogErrs, err)
+		default:
 			errs = errors.Join(errs, err)
 		}
 	}
-	return errs
+	if errs != nil {
+		return errors.Join(errs, catalogErrs)
+	}
+	if catalogErrs != nil {
+		return &tracestore.RejectedSpansError{Err: catalogErrs}
+	}
+	return nil
 }
 
 func (t *TraceWriter) Close() error {
