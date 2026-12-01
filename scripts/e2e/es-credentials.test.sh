@@ -11,6 +11,7 @@ credentials="$(cd "$(dirname "$0")" && pwd)/es-credentials.sh"
 
 # Each case runs in a child shell, so that the variables it exports do not leak into the next.
 run_setup() {
+  # shellcheck disable=SC2016
   env -u ES_PASSWORD -u ES_USERNAME -u ES_CURL_CONFIG -u GITHUB_ACTIONS "$@" bash -c '
     set -euf -o pipefail
     source "$1"
@@ -58,6 +59,7 @@ testMasksThePasswordOnGitHubActions() {
 }
 
 testDoesNotTraceThePassword() {
+  # shellcheck disable=SC2016
   out=$(env -u GITHUB_ACTIONS ES_PASSWORD=placeholder-password bash -c '
     set -euf -o pipefail
     source "$1"
