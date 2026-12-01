@@ -12,6 +12,7 @@ import (
 
 	escfg "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/esclient"
+	"github.com/jaegertracing/jaeger/internal/storage/integration"
 )
 
 // esAdmin drives the index/policy cleanup the rotation e2e tests need and exposes
@@ -36,7 +37,7 @@ type esAdmin struct {
 func newESAdmin(t *testing.T) *esAdmin {
 	client, err := esclient.NewClient(
 		context.Background(),
-		&escfg.Configuration{Servers: []string{esBaseURL}},
+		&escfg.Configuration{Servers: []string{esBaseURL}, Authentication: integration.ESAuthentication()},
 		zap.NewNop(), nil,
 	)
 	require.NoError(t, err)
