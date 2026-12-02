@@ -10,16 +10,15 @@
 # JAEGER_UI_DIR so that subsequent `make build-ui` uses it instead of the submodule.
 #
 # This keeps snapshot builds current with jaeger-ui/main without bumping the
-# submodule (which would force full npm builds on all PR builds).
+# submodule.
 #
 # The selected UI commit is deterministic: given the same backend SHA, the same
 # UI SHA is always chosen.
 #
-# In CI (GITHUB_ENV is set): writes the following to $GITHUB_ENV so they are
+# In CI (GITHUB_ENV is set): writes the following to $GITHUB_ENV so it is
 #   available to subsequent workflow steps:
 #     JAEGER_UI_DIR              — path to the snapshot checkout
-#     JAEGER_UI_SKIP_RELEASE_CHECK — tells rebuild-ui.sh to skip the tag lookup
-# Locally (no GITHUB_ENV): eval the output to set the variables in the current shell:
+# Locally (no GITHUB_ENV): eval the output to set the variable in the current shell:
 #   eval "$(bash scripts/build/checkout-ui-for-snapshot.sh)"
 
 set -euf -o pipefail
@@ -66,14 +65,11 @@ open(path, 'w').write(json.dumps(d, indent=2) + '\n')
 echo "Patched jaeger-ui version to ${BASE_VERSION}-${UI_SHORT_SHA}" >&2
 
 # Export JAEGER_UI_DIR so subsequent `make build-ui` uses this checkout instead of
-# the submodule. JAEGER_UI_SKIP_RELEASE_CHECK tells rebuild-ui.sh to skip the
-# git fetch --unshallow + tag lookup (the snapshot commit is never a release tag).
-# In CI (GITHUB_ENV set) the variables persist to following steps;
+# the submodule.
+# In CI (GITHUB_ENV set) the variable persists to following steps;
 # locally, eval the output: eval "$(bash scripts/build/checkout-ui-for-snapshot.sh)"
 if [[ -n "${GITHUB_ENV:-}" ]]; then
     echo "JAEGER_UI_DIR=${WORK_DIR}" >> "${GITHUB_ENV}"
-    echo "JAEGER_UI_SKIP_RELEASE_CHECK=true" >> "${GITHUB_ENV}"
 else
     echo "export JAEGER_UI_DIR='${WORK_DIR}'"
-    echo "export JAEGER_UI_SKIP_RELEASE_CHECK=true"
 fi
