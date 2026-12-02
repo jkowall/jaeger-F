@@ -38,7 +38,7 @@ type esTestClient struct {
 func newESTestClient(t *testing.T) *esTestClient {
 	client, err := esclient.NewClient(
 		context.Background(),
-		&escfg.Configuration{Servers: []string{queryURL}},
+		&escfg.Configuration{Servers: []string{queryURL}, Authentication: ESAuthentication()},
 		zap.NewNop(), nil,
 	)
 	require.NoError(t, err)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -196,13 +197,20 @@ func createEsIndices(t *testing.T, client *esTestClient, indices []string) {
 	}
 }
 
-func runEsCleaner(days int, envs []string) error {
+// dockerEnvFlags turns envs into docker run -e flags. The credentials are passed by name only,
+// so docker copies them from this process's environment and the password stays off the command
+// line.
+func dockerEnvFlags(envs []string) string {
 	var dockerEnv strings.Builder
-	for _, e := range envs {
+	for _, e := range slices.Concat(envs, []string{ESUsernameEnvVar, ESPasswordEnvVar}) {
 		dockerEnv.WriteString(" -e ")
 		dockerEnv.WriteString(e)
 	}
-	args := fmt.Sprintf("docker run %s --rm --net=host %s %d http://%s", dockerEnv.String(), indexCleanerImage, days, queryHostPort)
+	return dockerEnv.String()
+}
+
+func runEsCleaner(days int, envs []string) error {
+	args := fmt.Sprintf("docker run %s --rm --net=host %s %d http://%s", dockerEnvFlags(envs), indexCleanerImage, days, queryHostPort)
 	cmd := exec.Command("/bin/sh", "-c", args)
 	out, err := cmd.CombinedOutput()
 	fmt.Println(string(out))
@@ -210,12 +218,7 @@ func runEsCleaner(days int, envs []string) error {
 }
 
 func runEsRollover(action string, envs []string, adaptiveSampling bool) error {
-	var dockerEnv strings.Builder
-	for _, e := range envs {
-		dockerEnv.WriteString(" -e ")
-		dockerEnv.WriteString(e)
-	}
-	args := fmt.Sprintf("docker run %s --rm --net=host %s %s --adaptive-sampling=%t http://%s", dockerEnv.String(), rolloverImage, action, adaptiveSampling, queryHostPort)
+	args := fmt.Sprintf("docker run %s --rm --net=host %s %s --adaptive-sampling=%t http://%s", dockerEnvFlags(envs), rolloverImage, action, adaptiveSampling, queryHostPort)
 	cmd := exec.Command("/bin/sh", "-c", args)
 	out, err := cmd.CombinedOutput()
 	fmt.Println(string(out))

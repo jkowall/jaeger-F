@@ -5,6 +5,9 @@
 
 set -euf -o pipefail
 
+# shellcheck source=scripts/e2e/es-credentials.sh
+source "$(dirname "${BASH_SOURCE[0]}")/es-credentials.sh"
+
 compose_file=""
 # Elasticsearch is started alongside Kafka so the synchronous-write ingester e2e
 # (TestKafkaStorage_SyncElasticsearch) can exercise Collector -> Kafka -> Ingester
@@ -74,6 +77,7 @@ teardown_kafka() {
   echo "Stopping Kafka and Elasticsearch..."
   docker compose -f "${compose_file}" down
   docker compose -f "${es_compose_file}" down
+  cleanup_es_credentials
 }
 
 is_kafka_ready() {
@@ -107,7 +111,7 @@ wait_for_es() {
   local end_time=$((SECONDS + timeout))
 
   while [ $SECONDS -lt $end_time ]; do
-    if curl -s http://localhost:9200 >/dev/null 2>&1; then
+    if curl -s --fail --config "${ES_CURL_CONFIG}" http://localhost:9200 >/dev/null 2>&1; then
       return
     fi
     echo "Elasticsearch not ready, waiting ${interval} seconds"
@@ -128,6 +132,7 @@ main() {
 
   echo "Executing Kafka integration test."
   echo "Kafka version ${kafka_version}."
+  setup_es_credentials
   set -x
 
   if [[ "$manage_kafka" == "true" ]]; then

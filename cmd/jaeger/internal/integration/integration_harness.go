@@ -117,7 +117,66 @@ func (s *E2EStorageIntegration) binaryEnv(lookupEnv func(string) (string, bool))
 			envVars = append(envVars, fmt.Sprintf("%s=%s", key, value))
 		}
 	}
+	// addElasticsearchCredentials makes the configuration read these.
+	for _, key := range []string{integration.ESUsernameEnvVar, integration.ESPasswordEnvVar} {
+		if value, ok := lookupEnv(key); ok {
+			envVars = append(envVars, fmt.Sprintf("%s=%s", key, value))
+		}
+	}
 	return envVars
+}
+
+// addElasticsearchCredentials gives every Elasticsearch backend in configFile that configures no
+// authentication of its own basic authentication with the credentials of the e2e stack, and
+// returns the file to start the binary with. The configuration names the environment variables
+// rather than holding their values, so the copy written here and logged by e2eInitialize holds
+// no password. It applies equally to the earlier revision's files in the backward-compatibility
+// scenarios. Without a password in the environment, as for OpenSearch, configFile is returned
+// as is.
+func addElasticsearchCredentials(t *testing.T, configFile string, lookupEnv func(string) (string, bool)) string {
+	if password, ok := lookupEnv(integration.ESPasswordEnvVar); !ok || password == "" {
+		return configFile
+	}
+	data, err := os.ReadFile(configFile)
+	require.NoError(t, err)
+	var config map[string]any
+	require.NoError(t, yaml.Unmarshal(data, &config))
+
+	extensions, _ := config["extensions"].(map[string]any)
+	jaegerStorage, _ := extensions["jaeger_storage"].(map[string]any)
+	changed := false
+	for _, group := range []string{"backends", "metric_backends"} {
+		backends, _ := jaegerStorage[group].(map[string]any)
+		for _, backendAny := range backends {
+			backend, _ := backendAny.(map[string]any)
+			es, ok := backend["elasticsearch"].(map[string]any)
+			if !ok {
+				continue
+			}
+			if _, ok := es["auth"]; ok {
+				continue
+			}
+			es["auth"] = map[string]any{
+				"basic": map[string]any{
+					"username": "${env:" + integration.ESUsernameEnvVar + "}",
+					"password": "${env:" + integration.ESPasswordEnvVar + "}",
+				},
+			}
+			changed = true
+		}
+	}
+	if !changed {
+		return configFile
+	}
+
+	newData, err := yaml.Marshal(config)
+	require.NoError(t, err)
+	fileExt := filepath.Ext(filepath.Base(configFile))
+	fileName := strings.TrimSuffix(filepath.Base(configFile), fileExt)
+	tempFile := filepath.Join(t.TempDir(), fileName+"_with_credentials"+fileExt)
+	require.NoError(t, os.WriteFile(tempFile, newData, 0o600))
+	t.Logf("Added Elasticsearch credentials to %s as %s", configFile, tempFile)
+	return tempFile
 }
 
 // e2eInitialize starts the Jaeger-v2 collector with the provided config file,
@@ -134,6 +193,7 @@ func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 	if !s.SkipStorageCleaner {
 		configFile = createStorageCleanerConfig(t, s.ConfigFile, storage)
 	}
+	configFile = addElasticsearchCredentials(t, configFile, os.LookupEnv)
 	configFile, err := filepath.Abs(configFile)
 	require.NoError(t, err, "Failed to get absolute path of the config file")
 	require.FileExists(t, configFile, "Config file does not exist at the resolved path")

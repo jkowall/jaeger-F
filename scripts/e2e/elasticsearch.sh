@@ -6,6 +6,9 @@
 PS4='T$(date "+%H:%M:%S") '
 set -euf -o pipefail
 
+# shellcheck source=scripts/e2e/es-credentials.sh
+source "$(dirname "${BASH_SOURCE[0]}")/es-credentials.sh"
+
 # use global variables to reflect status of db
 db_is_up=
 success="false"
@@ -46,6 +49,9 @@ wait_for_storage() {
     --write-out
     "%{http_code}"
   )
+  if [[ "${distro}" == "elasticsearch" ]]; then
+    params+=(--config "${ES_CURL_CONFIG}")
+  fi
   local max_attempts=60
   local attempt=0
   echo "::group::Waiting for ${distro} to be available at ${url}"
@@ -111,6 +117,7 @@ teardown_storage() {
     dump_logs "${compose_file}" "${distro}"
   fi
   docker compose -f "${compose_file}" down
+  cleanup_es_credentials
 }
 
 build_local_img(){
@@ -131,6 +138,9 @@ main() {
   local es_version=$2
   local storage_test=$3
 
+  if [[ "${distro}" == "elasticsearch" ]]; then
+    setup_es_credentials
+  fi
   set -x
 
   bring_up_storage "${distro}" "${es_version}"

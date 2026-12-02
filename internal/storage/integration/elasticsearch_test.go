@@ -82,6 +82,7 @@ func (s *ESStorageIntegration) esCleanUp(t *testing.T) {
 
 func (s *ESStorageIntegration) initSpanstore(t *testing.T, allTagsAsFields bool) {
 	cfg := esv2.DefaultConfig()
+	cfg.Authentication = ESAuthentication()
 	cfg.CreateIndexTemplates = true
 	cfg.BulkProcessing = escfg.BulkProcessing{
 		MaxBytes: 1, // flush on essentially every document, for test determinism
@@ -97,6 +98,7 @@ func (s *ESStorageIntegration) initSpanstore(t *testing.T, allTagsAsFields bool)
 		require.NoError(t, f.Close())
 	})
 	acfg := esv2.DefaultConfig()
+	acfg.Authentication = ESAuthentication()
 	acfg.WriteMode = s.writeMode
 	acfg.Indices.Spans.Tags.AllAsFields = allTagsAsFields
 	acfg.Indices.Spans.NumericAttributes = s.numericAttributes
