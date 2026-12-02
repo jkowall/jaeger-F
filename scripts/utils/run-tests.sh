@@ -14,6 +14,7 @@ TEST_FILES=(
     "$UTILS_DIR/resolve-demo-snapshot-tags.test.sh"
     "$REPO_ROOT/scripts/release/release.test.sh"
     "$REPO_ROOT/scripts/release/verify-published.test.sh"
+    "$REPO_ROOT/scripts/build/checkout-ui-for-snapshot.test.sh"
     "$REPO_ROOT/scripts/ai-sidecar/goose/goose-without-extensions.test.sh"
     "$REPO_ROOT/examples/hotrod/kubernetes/deploy.test.sh"
     "$REPO_ROOT/examples/otel-demo/deploy-all.test.sh"
