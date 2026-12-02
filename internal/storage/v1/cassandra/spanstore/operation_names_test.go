@@ -7,6 +7,7 @@ package spanstore
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger/internal/metricstest"
+	"github.com/jaegertracing/jaeger/internal/storage/cassandra"
 	"github.com/jaegertracing/jaeger/internal/storage/cassandra/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore/dbmodel"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
@@ -64,6 +66,32 @@ func withOperationNamesStorage(t *testing.T,
 		storage:        storage,
 	}
 	fn(s)
+}
+
+// rowsIter returns an iterator that yields n rows.
+func rowsIter(n int, closeErr error) *mocks.Iterator {
+	iter := &mocks.Iterator{}
+	if n > 0 {
+		iter.On("Scan", mock.Anything).Return(true).Times(n)
+	}
+	iter.On("Scan", mock.Anything).Return(false)
+	iter.On("Close").Return(closeErr)
+	return iter
+}
+
+// mockCatalogReads makes the catalog row lookup of any operation return
+// lookupRows rows and the count of any service return countRows rows. It must
+// be called before a catch-all Query expectation is registered.
+func (s *operationNameStorageTest) mockCatalogReads(lookupRows, countRows int) (lookupQuery, countQuery *mocks.Query) {
+	lookupQuery = &mocks.Query{}
+	lookupQuery.On("Bind", mock.Anything).Return(lookupQuery)
+	lookupQuery.On("Iter").Return(func() cassandra.Iterator { return rowsIter(lookupRows, nil) })
+	s.session.On("Query", s.storage.table.lookupStmt, mock.Anything).Return(lookupQuery)
+
+	countQuery = &mocks.Query{}
+	countQuery.On("Iter").Return(func() cassandra.Iterator { return rowsIter(countRows, nil) })
+	s.session.On("Query", s.storage.table.countStmt, mock.Anything).Return(countQuery)
+	return lookupQuery, countQuery
 }
 
 func TestNewOperationNamesStorage(t *testing.T) {
@@ -128,6 +156,7 @@ func TestOperationNamesStorageWrite(t *testing.T) {
 				query2.On("Exec").Return(execError)
 				query2.On("String").Return("select from " + schemas[test.schemaVersion].tableName)
 
+				s.mockCatalogReads(0, 0)
 				s.session.On("Query", mock.AnythingOfType("string"), mock.Anything).Return(query)
 
 				err := s.storage.Write(dbmodel.Operation{
@@ -188,6 +217,7 @@ func TestOperationNamesStorageWriteRetriesAfterError(t *testing.T) {
 		query1.On("Exec").Return(nil)
 		query1.On("String").Return("select from " + tableName)
 
+		s.mockCatalogReads(0, 0)
 		s.session.On("Query", mock.AnythingOfType("string"), mock.Anything).Return(query)
 
 		operation := dbmodel.Operation{
@@ -212,6 +242,143 @@ func TestOperationNamesStorageWriteRetriesAfterError(t *testing.T) {
 			"errors|table=" + tableName:   1,
 		}, counts)
 	})
+}
+
+func TestOperationNamesStorageWriteRejectsLongName(t *testing.T) {
+	for _, version := range []schemaVersion{previousVersion, latestVersion} {
+		t.Run(string(version), func(t *testing.T) {
+			withOperationNamesStorage(t, time.Minute, version, func(s *operationNameStorageTest) {
+				// No catalog query is mocked: the name must be refused before any of them.
+				err := s.storage.Write(dbmodel.Operation{
+					ServiceName:   "service-a",
+					OperationName: strings.Repeat("x", maxOperationNameLength+1),
+				})
+				require.ErrorIs(t, err, ErrOperationNotCataloged)
+
+				counts, _ := s.metricsFactory.Snapshot()
+				assert.Equal(t, map[string]int64{"operation_names_rejected": 1}, counts)
+			})
+		})
+	}
+}
+
+func TestOperationNamesStorageWriteCapsOperationsPerService(t *testing.T) {
+	for _, version := range []schemaVersion{previousVersion, latestVersion} {
+		t.Run(string(version), func(t *testing.T) {
+			withOperationNamesStorage(t, time.Minute, version, func(s *operationNameStorageTest) {
+				tableName := schemas[version].tableName
+				s.mockCatalogReads(0, maxOperationsPerService)
+				insertQuery := &mocks.Query{}
+				insertQuery.On("Bind", mock.Anything).Return(insertQuery)
+				insertQuery.On("Exec").Return(nil)
+				s.session.On("Query", s.storage.table.insertStmt, mock.Anything).Return(insertQuery)
+
+				operation := dbmodel.Operation{
+					ServiceName:   "service-a",
+					OperationName: strings.Repeat("x", maxOperationNameLength),
+				}
+				err := s.storage.Write(operation)
+				require.ErrorIs(t, err, ErrOperationNotCataloged)
+
+				// The refusal is not cached, so the next write checks again.
+				err = s.storage.Write(operation)
+				require.ErrorIs(t, err, ErrOperationNotCataloged)
+
+				insertQuery.AssertNotCalled(t, "Exec")
+				counts, _ := s.metricsFactory.Snapshot()
+				assert.Equal(t, map[string]int64{"operation_names_rejected": 2}, counts)
+				assert.NotContains(t, counts, "inserts|table="+tableName)
+			})
+		})
+	}
+}
+
+func TestOperationNamesStorageWriteStoredOperationAtCap(t *testing.T) {
+	withOperationNamesStorage(t, 0, latestVersion, func(s *operationNameStorageTest) {
+		_, countQuery := s.mockCatalogReads(1, maxOperationsPerService)
+		insertQuery := &mocks.Query{}
+		insertQuery.On("Bind", []any{"service-a", "server", "operation-b"}).Return(insertQuery)
+		insertQuery.On("Exec").Return(nil)
+		s.session.On("Query", s.storage.table.insertStmt, mock.Anything).Return(insertQuery)
+
+		err := s.storage.Write(dbmodel.Operation{
+			ServiceName:   "service-a",
+			SpanKind:      "server",
+			OperationName: "operation-b",
+		})
+		require.NoError(t, err)
+		insertQuery.AssertNumberOfCalls(t, "Exec", 1)
+		countQuery.AssertNotCalled(t, "Iter")
+	})
+}
+
+func TestOperationNamesStorageWriteReadErrors(t *testing.T) {
+	readErr := errors.New("read error")
+	for _, test := range []struct {
+		name      string
+		lookupErr error
+		countErr  error
+	}{
+		{name: "lookup error", lookupErr: readErr},
+		{name: "count error", countErr: readErr},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			withOperationNamesStorage(t, time.Minute, latestVersion, func(s *operationNameStorageTest) {
+				lookupQuery := &mocks.Query{}
+				lookupQuery.On("Bind", mock.Anything).Return(lookupQuery)
+				lookupQuery.On("Iter").Return(rowsIter(0, test.lookupErr))
+				s.session.On("Query", s.storage.table.lookupStmt, mock.Anything).Return(lookupQuery)
+				countQuery := &mocks.Query{}
+				countQuery.On("Iter").Return(rowsIter(0, test.countErr))
+				s.session.On("Query", s.storage.table.countStmt, mock.Anything).Return(countQuery)
+
+				operation := dbmodel.Operation{ServiceName: "service-a", OperationName: "operation-b"}
+				err := s.storage.Write(operation)
+				require.EqualError(t, err, "error reading operation_names_v2 from storage: read error")
+				require.NotErrorIs(t, err, ErrOperationNotCataloged)
+				assert.Nil(t, s.storage.operationNames.Get("service-a||operation-b"))
+			})
+		})
+	}
+}
+
+func TestOperationNamesStorageGetOperationsIsBounded(t *testing.T) {
+	for _, test := range []struct {
+		schemaVersion schemaVersion
+		spanKind      string
+		expStmt       string
+	}{
+		{
+			schemaVersion: previousVersion,
+			expStmt:       "SELECT operation_name FROM operation_names WHERE service_name = ? LIMIT 128",
+		},
+		{
+			schemaVersion: latestVersion,
+			expStmt:       "SELECT span_kind, operation_name FROM operation_names_v2 WHERE service_name = ? LIMIT 128",
+		},
+		{
+			schemaVersion: latestVersion,
+			spanKind:      "server",
+			expStmt: "SELECT span_kind, operation_name FROM operation_names_v2 " +
+				"WHERE service_name = ? AND span_kind = ? LIMIT 128",
+		},
+	} {
+		t.Run(test.expStmt, func(t *testing.T) {
+			withOperationNamesStorage(t, 0, test.schemaVersion, func(s *operationNameStorageTest) {
+				// The iterator yields more rows than the limit; the reader must stop at it.
+				query := &mocks.Query{}
+				query.On("Iter").Return(rowsIter(maxOperationsPerService+10, nil))
+				s.session.On("Query", test.expStmt, mock.Anything).Return(query)
+
+				ops, err := s.storage.GetOperations(tracestore.OperationQueryParams{
+					ServiceName: "service-a",
+					SpanKind:    test.spanKind,
+				})
+				require.NoError(t, err)
+				assert.Len(t, ops, maxOperationsPerService)
+			})
+		})
+	}
 }
 
 func TestOperationNamesStorageGetServices(t *testing.T) {

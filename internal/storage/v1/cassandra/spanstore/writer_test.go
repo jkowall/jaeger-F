@@ -249,6 +249,32 @@ func TestSpanWriter(t *testing.T) {
 	}
 }
 
+func TestSpanWriterIndexesSpanWhenOperationNotCataloged(t *testing.T) {
+	withSpanWriter(t, 0, func(w *spanWriterTest) {
+		span := &dbmodel.Span{
+			TraceID:       traceId,
+			OperationName: "operation-a",
+			Process:       dbmodel.Process{ServiceName: "service-a"},
+		}
+		indexQuery := &mocks.Query{}
+		indexQuery.On("Bind", mock.Anything).Return(indexQuery)
+		indexQuery.On("Exec").Return(nil)
+		w.session.On("Query", mock.AnythingOfType("string"), mock.Anything).Return(indexQuery)
+
+		catalogErr := fmt.Errorf("%w: test", ErrOperationNotCataloged)
+		w.writer.serviceNamesWriter = func(string) error { return nil }
+		w.writer.operationNamesWriter = func(dbmodel.Operation) error { return catalogErr }
+
+		err := w.writer.WriteSpan(span)
+		require.ErrorIs(t, err, ErrOperationNotCataloged)
+		w.session.AssertCalled(t, "Query", insertSpan, mock.Anything)
+		w.session.AssertCalled(t, "Query", serviceNameIndex)
+		w.session.AssertCalled(t, "Query", serviceOperationIndex)
+		w.session.AssertCalled(t, "Query", durationIndex)
+		assert.Empty(t, w.logBuffer.String())
+	})
+}
+
 func TestSpanWriterSaveServiceNameAndOperationName(t *testing.T) {
 	expectedErr := errors.New("some error")
 	testCases := []struct {

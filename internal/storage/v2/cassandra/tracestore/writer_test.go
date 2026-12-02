@@ -15,7 +15,9 @@ import (
 
 	"github.com/jaegertracing/jaeger/internal/metricstest"
 	"github.com/jaegertracing/jaeger/internal/storage/cassandra/mocks"
+	"github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore"
 	storemocks "github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore/mocks"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
@@ -55,6 +57,44 @@ func TestWriteTracesWithError(t *testing.T) {
 	err := writer.WriteTraces(context.Background(), td)
 	expected := "test error\ntest error"
 	require.ErrorContains(t, err, expected)
+}
+
+func TestWriteTracesOperationNotCataloged(t *testing.T) {
+	td := ptrace.NewTraces()
+	spans := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
+	spans.AppendEmpty().SetName("operation-a")
+	spans.AppendEmpty().SetName("operation-b")
+	dbSpans := ToDBModel(td)
+	catalogErr := fmt.Errorf("%w: test", spanstore.ErrOperationNotCataloged)
+
+	t.Run("only catalog refusals", func(t *testing.T) {
+		mockWriter := &storemocks.CoreSpanWriter{}
+		mockWriter.On("WriteSpan", &dbSpans[0]).Return(catalogErr)
+		mockWriter.On("WriteSpan", &dbSpans[1]).Return(nil)
+		writer := TraceWriter{writer: mockWriter}
+
+		err := writer.WriteTraces(context.Background(), td)
+		var rejected *tracestore.RejectedSpansError
+		require.ErrorAs(t, err, &rejected)
+		require.Empty(t, rejected.Spans)
+		require.False(t, rejected.Transient)
+		require.Zero(t, rejected.Unidentified)
+		require.ErrorIs(t, err, spanstore.ErrOperationNotCataloged)
+	})
+
+	t.Run("catalog refusal with another failure", func(t *testing.T) {
+		otherErr := errors.New("test error")
+		mockWriter := &storemocks.CoreSpanWriter{}
+		mockWriter.On("WriteSpan", &dbSpans[0]).Return(catalogErr)
+		mockWriter.On("WriteSpan", &dbSpans[1]).Return(otherErr)
+		writer := TraceWriter{writer: mockWriter}
+
+		err := writer.WriteTraces(context.Background(), td)
+		var rejected *tracestore.RejectedSpansError
+		require.NotErrorAs(t, err, &rejected)
+		require.ErrorIs(t, err, otherErr)
+		require.ErrorIs(t, err, spanstore.ErrOperationNotCataloged)
+	})
 }
 
 func TestTraceWriterClose(t *testing.T) {
