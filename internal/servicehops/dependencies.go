@@ -5,6 +5,7 @@ package servicehops
 
 import (
 	"cmp"
+	"iter"
 	"slices"
 
 	"go.opentelemetry.io/collector/featuregate"
@@ -48,10 +49,17 @@ type servicePair struct {
 // caller node to the service of the callee node. trace holds the spans of one
 // trace.
 func (g *DependencyGraph) AddTrace(trace ptrace.Traces) {
+	g.AddResourceSpans(trace.ResourceSpans().All())
+}
+
+// AddResourceSpans is AddTrace for a trace given as its resource spans, for a
+// caller that holds the resource spans of a trace without the ptrace.Traces
+// that contains them.
+func (g *DependencyGraph) AddResourceSpans(resourceSpans iter.Seq2[int, ptrace.ResourceSpans]) {
 	if g.callCountOf == nil {
 		g.callCountOf = make(map[servicePair]uint64)
 	}
-	for _, link := range Links(Split(trace), DerivationByName(LinksByService)) {
+	for _, link := range Links(splitResourceSpans(resourceSpans), DerivationByName(LinksByService)) {
 		pair := servicePair{
 			caller: link.Caller[0],
 			callee: link.Callee[0],

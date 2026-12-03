@@ -4,6 +4,7 @@
 package memory
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,7 +17,6 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
-	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/servicehops"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
@@ -38,10 +38,15 @@ type Tenant struct {
 }
 
 type traceAndId struct {
-	id        pcommon.TraceID
-	trace     ptrace.Traces
-	startTime time.Time
-	endTime   time.Time
+	id    pcommon.TraceID
+	trace ptrace.Traces
+	// resourceSpans holds the resource spans of trace, in order. storeTraces
+	// only appends to it and never changes a resource span once stored, so a
+	// reader may copy the slice under the tenant lock and read the resource
+	// spans it covers after releasing the lock.
+	resourceSpans []ptrace.ResourceSpans
+	startTime     time.Time
+	endTime       time.Time
 }
 
 // matchedSpan is a matching span with its resource and scope.
@@ -56,20 +61,6 @@ type matchedSpan struct {
 type matchedTrace struct {
 	key   traceKey
 	entry traceAndId
-}
-
-func (t traceAndId) traceIsBetweenStartAndEnd(startTime time.Time, endTime time.Time) bool {
-	for _, span := range jptrace.SpanIter(t.trace) {
-		spanStart := span.StartTimestamp().AsTime()
-		if endTime.IsZero() {
-			if spanStart.After(startTime) {
-				return true
-			}
-		} else if spanStart.After(startTime) && spanStart.Before(endTime) {
-			return true
-		}
-	}
-	return false
 }
 
 func newTenant(cfg *Configuration) *Tenant {
@@ -116,7 +107,10 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 			}
 		}
 		if index, ok := t.ids[traceId]; ok {
-			sameTraceIDResourceSpan.MoveAndAppendTo(t.traces[index].trace.ResourceSpans())
+			stored := t.traces[index].trace.ResourceSpans()
+			storedLen := stored.Len()
+			sameTraceIDResourceSpan.MoveAndAppendTo(stored)
+			t.traces[index].resourceSpans = appendResourceSpans(t.traces[index].resourceSpans, stored, storedLen)
 			if startTime.Before(t.traces[index].startTime) {
 				t.traces[index].startTime = startTime
 			}
@@ -135,12 +129,21 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 		// update the ring with the trace id
 		t.ids[traceId] = t.mostRecent
 		t.traces[t.mostRecent] = traceAndId{
-			id:        traceId,
-			trace:     traces,
-			startTime: startTime,
-			endTime:   endTime,
+			id:            traceId,
+			trace:         traces,
+			resourceSpans: appendResourceSpans(nil, traces.ResourceSpans(), 0),
+			startTime:     startTime,
+			endTime:       endTime,
 		}
 	}
+}
+
+// appendResourceSpans appends the resource spans of src from index from on to dst.
+func appendResourceSpans(dst []ptrace.ResourceSpans, src ptrace.ResourceSpansSlice, from int) []ptrace.ResourceSpans {
+	for i := from; i < src.Len(); i++ {
+		dst = append(dst, src.At(i))
+	}
+	return dst
 }
 
 // findTraceAndIds returns references to the traces the store holds, not copies,
@@ -287,8 +290,8 @@ func (t *Tenant) findTraceAndIdsPage(query tracestore.TraceQueryParams, after *c
 	slices.SortStableFunc(matches, func(a, b matchedTrace) int { return compareTraceKeys(a.key, b.key) })
 	matches, last := page(matches, func(m matchedTrace) traceKey { return m.key }, compareTraceKeys, after, query.Pagination.PageSize)
 	traceAndIds := make([]traceAndId, len(matches))
-	for i, m := range matches {
-		traceAndIds[i] = m.entry
+	for i := range matches {
+		traceAndIds[i] = matches[i].entry
 	}
 	return traceAndIds, last, nil
 }
@@ -319,82 +322,124 @@ func (t *Tenant) getTraces(traceIds ...tracestore.GetTraceParams) []ptrace.Trace
 	return traces
 }
 
-func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.DependencyLink, error) {
+// dependencyScanBatch is the number of ring slots that getDependencies reads
+// each time it takes the tenant lock. Span writes need the same lock, so they
+// wait for at most one batch of slot reads rather than for the whole graph.
+const dependencyScanBatch = 1024
+
+// getDependencies builds the graph from the resource spans of each stored trace
+// after releasing the tenant lock, so the work it does per span never blocks a
+// span write. A trace written or evicted while the scan runs may be counted or
+// not, just as if it had been written or evicted just before or after the query.
+func (t *Tenant) getDependencies(ctx context.Context, query depstore.QueryParameters) ([]model.DependencyLink, error) {
 	if query.StartTime.IsZero() {
 		return nil, errors.New("start time is required")
 	}
 	if !query.EndTime.IsZero() && query.EndTime.Before(query.StartTime) {
 		return nil, errors.New("end time must be greater than start time")
 	}
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	if !servicehops.DependencyGraphGate.IsEnabled() {
-		return t.dependenciesByServiceNameChange(query), nil
-	}
+	useServiceHops := servicehops.DependencyGraphGate.IsEnabled()
 	var graph servicehops.DependencyGraph
-	for _, index := range t.ids {
-		traceWithTime := t.traces[index]
-		if traceWithTime.traceIsBetweenStartAndEnd(query.StartTime, query.EndTime) {
-			graph.AddTrace(traceWithTime.trace)
-		}
-	}
-	return graph.DependencyLinks(), nil
-}
-
-// dependenciesByServiceNameChange is the rule that the store used before RFC
-// 0023: one call for each span whose parent has a different service name. It
-// runs while servicehops.DependencyGraphGate is disabled, and it is deleted
-// when the gate becomes Stable. The caller holds the read lock.
-func (t *Tenant) dependenciesByServiceNameChange(query depstore.QueryParameters) []model.DependencyLink {
 	deps := map[string]*model.DependencyLink{}
-	for _, index := range t.ids {
-		traceWithTime := t.traces[index]
-		if !traceWithTime.traceIsBetweenStartAndEnd(query.StartTime, query.EndTime) {
-			continue
-		}
-		for _, resourceSpan := range traceWithTime.trace.ResourceSpans().All() {
-			for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
-				for _, span := range scopeSpan.Spans().All() {
-					if span.ParentSpanID().IsEmpty() {
-						continue
-					}
-					spanServiceName := getServiceNameFromResource(resourceSpan.Resource())
-					parentSpanServiceName, found := findServiceNameWithSpanId(traceWithTime.trace, span.ParentSpanID())
-					if !found || parentSpanServiceName == spanServiceName {
-						continue
-					}
-					depKey := parentSpanServiceName + "&&&" + spanServiceName
-					if _, ok := deps[depKey]; !ok {
-						deps[depKey] = &model.DependencyLink{
-							Parent:    parentSpanServiceName,
-							Child:     spanServiceName,
-							CallCount: 1,
-						}
-					} else {
-						deps[depKey].CallCount++
-					}
-				}
+	for from := 0; from < len(t.traces); from += dependencyScanBatch {
+		for _, resourceSpans := range t.storedResourceSpans(from, from+dependencyScanBatch) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if !anySpanStartsBetween(resourceSpans, query.StartTime, query.EndTime) {
+				continue
+			}
+			if useServiceHops {
+				graph.AddResourceSpans(slices.All(resourceSpans))
+			} else {
+				addDependenciesByServiceNameChange(deps, resourceSpans)
 			}
 		}
+	}
+	if useServiceHops {
+		return graph.DependencyLinks(), nil
 	}
 	retMe := make([]model.DependencyLink, 0, len(deps))
 	for _, dep := range deps {
 		retMe = append(retMe, *dep)
 	}
-	return retMe
+	return retMe, nil
 }
 
-func findServiceNameWithSpanId(trace ptrace.Traces, spanId pcommon.SpanID) (string, bool) {
-	for _, resourceSpan := range trace.ResourceSpans().All() {
+// storedResourceSpans returns the resource spans of each trace held in the
+// ring slots [from, to). It holds the tenant lock only to copy one slice
+// header per slot; see traceAndId.resourceSpans for why the caller may read
+// the result after the lock is released.
+func (t *Tenant) storedResourceSpans(from, to int) [][]ptrace.ResourceSpans {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	to = min(to, len(t.traces))
+	batch := make([][]ptrace.ResourceSpans, 0, to-from)
+	for i := from; i < to; i++ {
+		if !t.traces[i].id.IsEmpty() {
+			batch = append(batch, t.traces[i].resourceSpans)
+		}
+	}
+	return batch
+}
+
+// anySpanStartsBetween reports whether a span of the trace starts after
+// startTime and, unless endTime is zero, before endTime.
+func anySpanStartsBetween(resourceSpans []ptrace.ResourceSpans, startTime time.Time, endTime time.Time) bool {
+	for _, resourceSpan := range resourceSpans {
 		for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
 			for _, span := range scopeSpan.Spans().All() {
-				if span.SpanID() == spanId {
-					return getServiceNameFromResource(resourceSpan.Resource()), true
+				spanStart := span.StartTimestamp().AsTime()
+				if spanStart.After(startTime) && (endTime.IsZero() || spanStart.Before(endTime)) {
+					return true
 				}
 			}
 		}
 	}
-	return "", false
+	return false
+}
+
+// addDependenciesByServiceNameChange is the rule that the store used before RFC
+// 0023: one call for each span whose parent has a different service name. It
+// runs while servicehops.DependencyGraphGate is disabled, and it is deleted
+// when the gate becomes Stable.
+func addDependenciesByServiceNameChange(deps map[string]*model.DependencyLink, resourceSpans []ptrace.ResourceSpans) {
+	// Where span IDs repeat, the first span with the ID gives the service name.
+	serviceNameOf := make(map[pcommon.SpanID]string)
+	for _, resourceSpan := range resourceSpans {
+		serviceName := getServiceNameFromResource(resourceSpan.Resource())
+		for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
+			for _, span := range scopeSpan.Spans().All() {
+				if _, ok := serviceNameOf[span.SpanID()]; !ok {
+					serviceNameOf[span.SpanID()] = serviceName
+				}
+			}
+		}
+	}
+	for _, resourceSpan := range resourceSpans {
+		spanServiceName := getServiceNameFromResource(resourceSpan.Resource())
+		for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
+			for _, span := range scopeSpan.Spans().All() {
+				if span.ParentSpanID().IsEmpty() {
+					continue
+				}
+				parentSpanServiceName, found := serviceNameOf[span.ParentSpanID()]
+				if !found || parentSpanServiceName == spanServiceName {
+					continue
+				}
+				depKey := parentSpanServiceName + "&&&" + spanServiceName
+				if _, ok := deps[depKey]; !ok {
+					deps[depKey] = &model.DependencyLink{
+						Parent:    parentSpanServiceName,
+						Child:     spanServiceName,
+						CallCount: 1,
+					}
+				} else {
+					deps[depKey].CallCount++
+				}
+			}
+		}
+	}
 }
 
 // validTrace reports whether any span of the trace matches the query.
