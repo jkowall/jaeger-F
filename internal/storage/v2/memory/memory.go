@@ -306,7 +306,7 @@ var (
 
 func (st *Store) GetDependencies(ctx context.Context, query depstore.QueryParameters) ([]model.DependencyLink, error) {
 	m := st.getTenant(tenancy.GetTenant(ctx))
-	return m.getDependencies(query)
+	return m.getDependencies(ctx, query)
 }
 
 func (st *Store) Purge() error {

@@ -10,13 +10,13 @@ package servicehops
 import (
 	"bytes"
 	"cmp"
+	"iter"
 	"slices"
 	"time"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
-	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 )
 
@@ -100,7 +100,12 @@ type spanForest struct {
 //
 // Split does not recurse, so the depth of the trace does not grow the stack.
 func Split(traces ptrace.Traces) []Node {
-	forest := newSpanForest(readSpans(traces))
+	return splitResourceSpans(traces.ResourceSpans().All())
+}
+
+// splitResourceSpans is Split for a trace given as its resource spans.
+func splitResourceSpans(resourceSpans iter.Seq2[int, ptrace.ResourceSpans]) []Node {
+	forest := newSpanForest(readSpans(resourceSpans))
 	spans, parentOf := forest.spans, forest.parentOf
 
 	var nodes []Node
@@ -171,27 +176,37 @@ func Split(traces ptrace.Traces) []Node {
 }
 
 // readSpans returns the spans of the trace with the fields that Split reads.
-func readSpans(traces ptrace.Traces) []span {
-	spans := make([]span, 0, traces.SpanCount())
-	for pos, otelSpan := range jptrace.SpanIter(traces) {
-		s := span{
-			id:         otelSpan.SpanID(),
-			parentID:   otelSpan.ParentSpanID(),
-			start:      otelSpan.StartTimestamp(),
-			end:        otelSpan.EndTimestamp(),
-			hasError:   otelSpan.Status().Code() == ptrace.StatusCodeError,
-			kind:       otelSpan.Kind(),
-			name:       otelSpan.Name(),
-			attributes: otelSpan.Attributes(),
+func readSpans(resourceSpans iter.Seq2[int, ptrace.ResourceSpans]) []span {
+	spanCount := 0
+	for _, resource := range resourceSpans {
+		for _, scope := range resource.ScopeSpans().All() {
+			spanCount += scope.Spans().Len()
 		}
-		attributes := pos.Resource.Resource().Attributes()
-		if service, ok := attributes.Get(otelsemconv.ServiceNameKey); ok {
-			s.service = service.AsString()
+	}
+	spans := make([]span, 0, spanCount)
+	for _, resource := range resourceSpans {
+		attributes := resource.Resource().Attributes()
+		for _, scope := range resource.ScopeSpans().All() {
+			for _, otelSpan := range scope.Spans().All() {
+				s := span{
+					id:         otelSpan.SpanID(),
+					parentID:   otelSpan.ParentSpanID(),
+					start:      otelSpan.StartTimestamp(),
+					end:        otelSpan.EndTimestamp(),
+					hasError:   otelSpan.Status().Code() == ptrace.StatusCodeError,
+					kind:       otelSpan.Kind(),
+					name:       otelSpan.Name(),
+					attributes: otelSpan.Attributes(),
+				}
+				if service, ok := attributes.Get(otelsemconv.ServiceNameKey); ok {
+					s.service = service.AsString()
+				}
+				if instance, ok := attributes.Get(otelsemconv.ServiceInstanceIDKey); ok {
+					s.instance = instance.AsString()
+				}
+				spans = append(spans, s)
+			}
 		}
-		if instance, ok := attributes.Get(otelsemconv.ServiceInstanceIDKey); ok {
-			s.instance = instance.AsString()
-		}
-		spans = append(spans, s)
 	}
 	return spans
 }
