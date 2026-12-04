@@ -352,6 +352,7 @@ func (t *Tenant) dependenciesByServiceNameChange(query depstore.QueryParameters)
 		if !traceWithTime.traceIsBetweenStartAndEnd(query.StartTime, query.EndTime) {
 			continue
 		}
+		serviceNameBySpanID := indexServiceNamesBySpanID(traceWithTime.trace)
 		for _, resourceSpan := range traceWithTime.trace.ResourceSpans().All() {
 			for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
 				for _, span := range scopeSpan.Spans().All() {
@@ -359,7 +360,7 @@ func (t *Tenant) dependenciesByServiceNameChange(query depstore.QueryParameters)
 						continue
 					}
 					spanServiceName := getServiceNameFromResource(resourceSpan.Resource())
-					parentSpanServiceName, found := findServiceNameWithSpanId(traceWithTime.trace, span.ParentSpanID())
+					parentSpanServiceName, found := serviceNameBySpanID[span.ParentSpanID()]
 					if !found || parentSpanServiceName == spanServiceName {
 						continue
 					}
@@ -384,17 +385,21 @@ func (t *Tenant) dependenciesByServiceNameChange(query depstore.QueryParameters)
 	return retMe
 }
 
-func findServiceNameWithSpanId(trace ptrace.Traces, spanId pcommon.SpanID) (string, bool) {
+// indexServiceNamesBySpanID maps each span id of the trace to the service
+// name of the first span with that id.
+func indexServiceNamesBySpanID(trace ptrace.Traces) map[pcommon.SpanID]string {
+	serviceNameBySpanID := make(map[pcommon.SpanID]string, trace.SpanCount())
 	for _, resourceSpan := range trace.ResourceSpans().All() {
+		serviceName := getServiceNameFromResource(resourceSpan.Resource())
 		for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
 			for _, span := range scopeSpan.Spans().All() {
-				if span.SpanID() == spanId {
-					return getServiceNameFromResource(resourceSpan.Resource()), true
+				if _, ok := serviceNameBySpanID[span.SpanID()]; !ok {
+					serviceNameBySpanID[span.SpanID()] = serviceName
 				}
 			}
 		}
 	}
-	return "", false
+	return serviceNameBySpanID
 }
 
 // validTrace reports whether any span of the trace matches the query.
