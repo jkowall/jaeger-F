@@ -352,14 +352,15 @@ func (t *Tenant) dependenciesByServiceNameChange(query depstore.QueryParameters)
 		if !traceWithTime.traceIsBetweenStartAndEnd(query.StartTime, query.EndTime) {
 			continue
 		}
+		serviceNameOf := parentServiceNames(traceWithTime.trace)
 		for _, resourceSpan := range traceWithTime.trace.ResourceSpans().All() {
+			spanServiceName := getServiceNameFromResource(resourceSpan.Resource())
 			for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
 				for _, span := range scopeSpan.Spans().All() {
 					if span.ParentSpanID().IsEmpty() {
 						continue
 					}
-					spanServiceName := getServiceNameFromResource(resourceSpan.Resource())
-					parentSpanServiceName, found := findServiceNameWithSpanId(traceWithTime.trace, span.ParentSpanID())
+					parentSpanServiceName, found := serviceNameOf[span.ParentSpanID()]
 					if !found || parentSpanServiceName == spanServiceName {
 						continue
 					}
@@ -384,17 +385,35 @@ func (t *Tenant) dependenciesByServiceNameChange(query depstore.QueryParameters)
 	return retMe
 }
 
-func findServiceNameWithSpanId(trace ptrace.Traces, spanId pcommon.SpanID) (string, bool) {
+// parentServiceNames maps each span id that a span of the trace names as its
+// parent to the service name of the first span with that id. A parent id that
+// no span of the trace has is left out.
+func parentServiceNames(trace ptrace.Traces) map[pcommon.SpanID]string {
+	parentIDs := make(map[pcommon.SpanID]struct{})
 	for _, resourceSpan := range trace.ResourceSpans().All() {
 		for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
 			for _, span := range scopeSpan.Spans().All() {
-				if span.SpanID() == spanId {
-					return getServiceNameFromResource(resourceSpan.Resource()), true
+				if !span.ParentSpanID().IsEmpty() {
+					parentIDs[span.ParentSpanID()] = struct{}{}
 				}
 			}
 		}
 	}
-	return "", false
+	serviceNameOf := make(map[pcommon.SpanID]string, len(parentIDs))
+	for _, resourceSpan := range trace.ResourceSpans().All() {
+		serviceName := getServiceNameFromResource(resourceSpan.Resource())
+		for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
+			for _, span := range scopeSpan.Spans().All() {
+				if _, isParent := parentIDs[span.SpanID()]; !isParent {
+					continue
+				}
+				if _, ok := serviceNameOf[span.SpanID()]; !ok {
+					serviceNameOf[span.SpanID()] = serviceName
+				}
+			}
+		}
+	}
+	return serviceNameOf
 }
 
 // validTrace reports whether any span of the trace matches the query.
