@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"math"
 	"time"
 
 	"github.com/dgraph-io/badger/v4"
@@ -18,10 +20,18 @@ import (
 const (
 	throughputKeyPrefix    byte = 0x08
 	probabilitiesKeyPrefix byte = 0x09
+
+	keyLength = 16
+
+	// defaultCalculationInterval matches the default adaptive sampling calculation
+	// interval. It is the shortest interval assumed between two writes of the same
+	// kind when computing entry expiry.
+	defaultCalculationInterval = time.Minute
 )
 
 type SamplingStore struct {
-	store *badger.DB
+	store      *badger.DB
+	maxBuckets int
 }
 
 type ProbabilitiesAndQPS struct {
@@ -30,32 +40,22 @@ type ProbabilitiesAndQPS struct {
 	QPS           model.ServiceOperationQPS
 }
 
-func NewSamplingStore(db *badger.DB) *SamplingStore {
+// NewSamplingStore creates a SamplingStore that retains at most maxBuckets
+// throughput snapshots and maxBuckets probability snapshots. Each snapshot
+// expires after maxBuckets calculation intervals.
+func NewSamplingStore(db *badger.DB, maxBuckets int) *SamplingStore {
 	return &SamplingStore{
-		store: db,
+		store:      db,
+		maxBuckets: max(maxBuckets, 1),
 	}
 }
 
 func (s *SamplingStore) InsertThroughput(throughput []*model.Throughput) error {
-	startTime := jaegermodel.TimeAsEpochMicroseconds(time.Now())
-	entriesToStore := make([]*badger.Entry, 0)
-	entries, err := s.createThroughputEntry(throughput, startTime)
+	bb, err := json.Marshal(throughput)
 	if err != nil {
 		return err
 	}
-	entriesToStore = append(entriesToStore, entries)
-	err = s.store.Update(func(txn *badger.Txn) error {
-		for i := range entriesToStore {
-			err = txn.SetEntry(entriesToStore[i])
-			if err != nil {
-				return err
-			}
-		}
-
-		return nil
-	})
-
-	return err
+	return s.insert(throughputKeyPrefix, bb)
 }
 
 func (s *SamplingStore) GetThroughput(start, end time.Time) ([]*model.Throughput, error) {
@@ -64,19 +64,24 @@ func (s *SamplingStore) GetThroughput(start, end time.Time) ([]*model.Throughput
 
 	err := s.store.View(func(txn *badger.Txn) error {
 		opts := badger.DefaultIteratorOptions
+		opts.Prefix = prefix
+		opts.PrefetchValues = false
 		it := txn.NewIterator(opts)
 		defer it.Close()
 
-		val := []byte{}
-		for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
+		for it.Seek(seekKey(throughputKeyPrefix, start)); it.ValidForPrefix(prefix); it.Next() {
 			item := it.Item()
-			k := item.Key()
-			startTime := k[1:9]
-			val, err := item.ValueCopy(val)
+			t, err := keyTime(item.Key())
 			if err != nil {
 				return err
 			}
-			t, err := initalStartTime(startTime)
+			if t.After(end) {
+				break
+			}
+			if !t.After(start) {
+				continue
+			}
+			val, err := item.ValueCopy(nil)
 			if err != nil {
 				return err
 			}
@@ -84,10 +89,7 @@ func (s *SamplingStore) GetThroughput(start, end time.Time) ([]*model.Throughput
 			if err != nil {
 				return err
 			}
-
-			if t.After(start) && (t.Before(end) || t.Equal(end)) {
-				retSlice = append(retSlice, throughputs...)
-			}
+			retSlice = append(retSlice, throughputs...)
 		}
 		return nil
 	})
@@ -102,52 +104,31 @@ func (s *SamplingStore) InsertProbabilitiesAndQPS(hostname string,
 	probabilities model.ServiceOperationProbabilities,
 	qps model.ServiceOperationQPS,
 ) error {
-	startTime := jaegermodel.TimeAsEpochMicroseconds(time.Now())
-	entriesToStore := make([]*badger.Entry, 0)
-	entries, err := s.createProbabilitiesEntry(hostname, probabilities, qps, startTime)
+	bb, err := json.Marshal(ProbabilitiesAndQPS{
+		Hostname:      hostname,
+		Probabilities: probabilities,
+		QPS:           qps,
+	})
 	if err != nil {
 		return err
 	}
-	entriesToStore = append(entriesToStore, entries)
-	err = s.store.Update(func(txn *badger.Txn) error {
-		// Write the entries
-		for i := range entriesToStore {
-			err = txn.SetEntry(entriesToStore[i])
-			if err != nil {
-				return err
-			}
-		}
-
-		return nil
-	})
-
-	return err
+	return s.insert(probabilitiesKeyPrefix, bb)
 }
 
 // GetLatestProbabilities implements samplingstore.Reader#GetLatestProbabilities.
 func (s *SamplingStore) GetLatestProbabilities() (model.ServiceOperationProbabilities, error) {
 	var retVal model.ServiceOperationProbabilities
-	var unMarshalProbabilities ProbabilitiesAndQPS
-	prefix := []byte{probabilitiesKeyPrefix}
 
 	err := s.store.View(func(txn *badger.Txn) error {
-		opts := badger.DefaultIteratorOptions
-		it := txn.NewIterator(opts)
-		defer it.Close()
-
-		val := []byte{}
-		for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
-			item := it.Item()
-			val, err := item.ValueCopy(val)
-			if err != nil {
-				return err
-			}
-			unMarshalProbabilities, err = decodeProbabilitiesValue(val)
-			if err != nil {
-				return err
-			}
-			retVal = unMarshalProbabilities.Probabilities
+		key, val, err := newestEntry(txn, probabilitiesKeyPrefix, true)
+		if err != nil || key == nil {
+			return err
 		}
+		unMarshalProbabilities, err := decodeProbabilitiesValue(val)
+		if err != nil {
+			return err
+		}
+		retVal = unMarshalProbabilities.Probabilities
 		return nil
 	})
 	if err != nil {
@@ -156,58 +137,122 @@ func (s *SamplingStore) GetLatestProbabilities() (model.ServiceOperationProbabil
 	return retVal, nil
 }
 
-func (s *SamplingStore) createProbabilitiesEntry(hostname string, probabilities model.ServiceOperationProbabilities, qps model.ServiceOperationQPS, startTime uint64) (*badger.Entry, error) {
-	pK, pV, err := s.createProbabilitiesKV(hostname, probabilities, qps, startTime)
+// insert writes value under a new key for prefix with an expiry of maxBuckets
+// write intervals, then deletes all but the newest maxBuckets keys for prefix.
+func (s *SamplingStore) insert(prefix byte, value []byte) error {
+	now := time.Now()
+	key := createKey(prefix, now)
+	err := s.store.Update(func(txn *badger.Txn) error {
+		interval := defaultCalculationInterval
+		prev, _, err := newestEntry(txn, prefix, false)
+		if err != nil {
+			return err
+		}
+		if prev != nil {
+			prevTime, err := keyTime(prev)
+			if err != nil {
+				return err
+			}
+			interval = max(interval, now.Sub(prevTime))
+		}
+		return txn.SetEntry(badger.NewEntry(key, value).WithTTL(s.ttl(interval)))
+	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	e := s.createBadgerEntry(pK, pV)
-
-	return e, nil
+	if err := s.pruneOldEntries(prefix); err != nil {
+		return fmt.Errorf("failed to delete old sampling entries: %w", err)
+	}
+	return nil
 }
 
-func (*SamplingStore) createProbabilitiesKV(hostname string, probabilities model.ServiceOperationProbabilities, qps model.ServiceOperationQPS, startTime uint64) (key []byte, bb []byte, err error) {
-	key = make([]byte, 16)
-	key[0] = probabilitiesKeyPrefix
-	pos := 1
-	binary.BigEndian.PutUint64(key[pos:], startTime)
-
-	val := ProbabilitiesAndQPS{
-		Hostname:      hostname,
-		Probabilities: probabilities,
-		QPS:           qps,
+func (s *SamplingStore) ttl(interval time.Duration) time.Duration {
+	if interval > time.Duration(math.MaxInt64)/time.Duration(s.maxBuckets) {
+		return time.Duration(math.MaxInt64)
 	}
-	bb, err = json.Marshal(val)
-	return key, bb, err
+	return interval * time.Duration(s.maxBuckets)
 }
 
-func (s *SamplingStore) createThroughputEntry(throughput []*model.Throughput, startTime uint64) (*badger.Entry, error) {
-	pK, pV, err := s.createThroughputKV(throughput, startTime)
+func (s *SamplingStore) pruneOldEntries(prefix byte) error {
+	wb := s.store.NewWriteBatch()
+	defer wb.Cancel()
+
+	err := s.store.View(func(txn *badger.Txn) error {
+		opts := badger.DefaultIteratorOptions
+		opts.Prefix = []byte{prefix}
+		opts.PrefetchValues = false
+		opts.Reverse = true
+		it := txn.NewIterator(opts)
+		defer it.Close()
+
+		kept := 0
+		for it.Seek(lastKeyForPrefix(prefix)); it.ValidForPrefix(opts.Prefix); it.Next() {
+			if kept < s.maxBuckets {
+				kept++
+				continue
+			}
+			if err := wb.Delete(it.Item().KeyCopy(nil)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	e := s.createBadgerEntry(pK, pV)
-
-	return e, nil
+	return wb.Flush()
 }
 
-func (*SamplingStore) createBadgerEntry(key []byte, value []byte) *badger.Entry {
-	return &badger.Entry{
-		Key:   key,
-		Value: value,
+// newestEntry returns a copy of the largest key for prefix and, if withValue is
+// set, of its value. The key is nil if there is no entry for prefix.
+func newestEntry(txn *badger.Txn, prefix byte, withValue bool) (key []byte, val []byte, err error) {
+	opts := badger.DefaultIteratorOptions
+	opts.Prefix = []byte{prefix}
+	opts.PrefetchValues = false
+	opts.Reverse = true
+	it := txn.NewIterator(opts)
+	defer it.Close()
+
+	it.Seek(lastKeyForPrefix(prefix))
+	if !it.ValidForPrefix(opts.Prefix) {
+		return nil, nil, nil
 	}
+	item := it.Item()
+	if withValue {
+		if val, err = item.ValueCopy(nil); err != nil {
+			return nil, nil, err
+		}
+	}
+	return item.KeyCopy(nil), val, nil
 }
 
-func (*SamplingStore) createThroughputKV(throughput []*model.Throughput, startTime uint64) (key []byte, bb []byte, err error) {
-	key = make([]byte, 16)
-	key[0] = throughputKeyPrefix
-	pos := 1
-	binary.BigEndian.PutUint64(key[pos:], startTime)
+// lastKeyForPrefix returns a key that sorts after every sampling key with prefix.
+func lastKeyForPrefix(prefix byte) []byte {
+	key := bytes.Repeat([]byte{0xFF}, keyLength+1)
+	key[0] = prefix
+	return key
+}
 
-	bb, err = json.Marshal(throughput)
-	return key, bb, err
+// seekKey returns the first key for prefix whose timestamp is not before t.
+func seekKey(prefix byte, t time.Time) []byte {
+	if t.Before(time.UnixMicro(0)) {
+		return []byte{prefix}
+	}
+	return createKey(prefix, t)
+}
+
+func createKey(prefix byte, t time.Time) []byte {
+	key := make([]byte, keyLength)
+	key[0] = prefix
+	binary.BigEndian.PutUint64(key[1:], jaegermodel.TimeAsEpochMicroseconds(t))
+	return key
+}
+
+func keyTime(key []byte) (time.Time, error) {
+	if len(key) < 9 {
+		return time.Time{}, fmt.Errorf("invalid sampling key length %d", len(key))
+	}
+	return initalStartTime(key[1:9])
 }
 
 func decodeThroughputValue(val []byte) ([]*model.Throughput, error) {

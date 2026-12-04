@@ -159,8 +159,8 @@ func (f *Factory) CreateDependencyReader() (dependencystore.Reader, error) {
 }
 
 // CreateSamplingStore implements storage.SamplingStoreFactory
-func (f *Factory) CreateSamplingStore(int /* maxBuckets */) (samplingstore.Store, error) {
-	return badgersampling.NewSamplingStore(f.store), nil
+func (f *Factory) CreateSamplingStore(maxBuckets int) (samplingstore.Store, error) {
+	return badgersampling.NewSamplingStore(f.store, maxBuckets), nil
 }
 
 // CreateLock implements storage.SamplingStoreFactory
