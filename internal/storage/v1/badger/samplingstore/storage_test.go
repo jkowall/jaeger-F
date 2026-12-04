@@ -17,7 +17,7 @@ import (
 )
 
 func newTestSamplingStore(db *badger.DB) *SamplingStore {
-	return NewSamplingStore(db)
+	return NewSamplingStore(db, 10)
 }
 
 func TestInsertThroughput(t *testing.T) {
