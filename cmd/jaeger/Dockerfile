@@ -83,9 +83,6 @@ EXPOSE 9411
 # Web HTTP
 EXPOSE 16686
 
-# Delve
-EXPOSE 12345
-
 # Health Check gRPC
 EXPOSE 13132
 
@@ -96,6 +93,7 @@ COPY jaeger-debug-linux-$TARGETARCH /cmd/jaeger/jaeger-linux
 COPY sampling-strategies.json /cmd/jaeger/sampling-strategies.json
 
 VOLUME ["/tmp"]
-# Launch Jaeger under Delve debugger in headless mode but without pausing on start (--continue).
-ENTRYPOINT ["/go/bin/dlv", "exec", "/cmd/jaeger/jaeger-linux", "--continue", "--headless", "--listen=:12345", "--api-version=2", "--accept-multiclient", "--log", "--"]
+# Delve's API has no authentication, so it must not listen by default.
+# Attach explicitly from inside the container with /go/bin/dlv attach.
+ENTRYPOINT ["/cmd/jaeger/jaeger-linux"]
 USER ${USER_UID}:${USER_GID}
