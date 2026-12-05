@@ -18,26 +18,33 @@ import (
 // Table is a collection of metrics about Cassandra write operations.
 type Table struct {
 	spanstoremetrics.WriteMetrics
+	tableName string
 }
 
 // NewTable takes a metrics scope and creates a table metrics struct
 func NewTable(factory metrics.Factory, tableName string) *Table {
 	t := spanstoremetrics.WriteMetrics{}
 	metrics.Init(&t, factory.Namespace(metrics.NSOptions{Name: "", Tags: map[string]string{"table": tableName}}), nil)
-	return &Table{t}
+	return &Table{WriteMetrics: t, tableName: tableName}
+}
+
+// TableName returns the name of the table these metrics are reported for.
+func (t *Table) TableName() string {
+	return t.tableName
 }
 
 // Exec executes an update query and reports metrics/logs about it.
+// The query's String form includes its bound values, which may carry span
+// data, so only the table name is reported on failure.
 func (t *Table) Exec(query cassandra.UpdateQuery, logger *zap.Logger) error {
 	start := time.Now()
 	err := query.Exec()
 	t.Emit(err, time.Since(start))
 	if err != nil {
-		queryString := query.String()
 		if logger != nil {
-			logger.Error("Failed to exec query", zap.String("query", queryString), zap.Error(err))
+			logger.Error("Failed to exec query", zap.String("table", t.tableName), zap.Error(err))
 		}
-		return fmt.Errorf("failed to Exec query '%s': %w", queryString, err)
+		return fmt.Errorf("failed to Exec query on table %s: %w", t.tableName, err)
 	}
 	return nil
 }

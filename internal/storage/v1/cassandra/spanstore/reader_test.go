@@ -245,6 +245,7 @@ func TestSpanReaderFindTraces(t *testing.T) {
 			expectedLogs: []string{
 				"Failed to exec query",
 				"tags query error",
+				`"table":"tag_index"`,
 			},
 		},
 		{
@@ -279,6 +280,7 @@ func TestSpanReaderFindTraces(t *testing.T) {
 			expectedLogs: []string{
 				"Failed to exec query",
 				"tags query error",
+				`"table":"tag_index"`,
 			},
 		},
 		{
@@ -295,6 +297,7 @@ func TestSpanReaderFindTraces(t *testing.T) {
 			expectedLogs: []string{
 				"Failed to exec query",
 				"duration query error",
+				`"table":"duration_index"`,
 			},
 		},
 		{
@@ -441,6 +444,7 @@ func TestSpanReaderFindTraces(t *testing.T) {
 				for _, expectedLog := range testCase.expectedLogs {
 					assert.Contains(t, r.logBuffer.String(), expectedLog)
 				}
+				assert.NotContains(t, r.logBuffer.String(), "queryString")
 				if len(testCase.expectedLogs) == 0 {
 					assert.Empty(t, r.logBuffer.String())
 				}
