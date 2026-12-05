@@ -6,6 +6,7 @@ package dbmodel
 import (
 	"encoding/base64"
 	"fmt"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -14,6 +15,23 @@ import (
 	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 )
+
+// maxNameBytes bounds the service_name and name columns of a span row. The services and
+// operations materialized views copy those columns, and the query service lists them, so a
+// name is cut to this length before it is stored.
+const maxNameBytes = 8192
+
+// truncateName cuts name to at most maxNameBytes bytes without splitting a UTF-8 sequence.
+func truncateName(name string) string {
+	if len(name) <= maxNameBytes {
+		return name
+	}
+	n := maxNameBytes
+	for n > 0 && !utf8.RuneStart(name[n]) {
+		n--
+	}
+	return name[:n]
+}
 
 // ToRow converts an OpenTelemetry Span along with its Resource and Scope to a
 // span row that can be stored in ClickHouse.
@@ -30,13 +48,13 @@ func ToRow(
 		TraceID:       span.TraceID().String(),
 		TraceState:    span.TraceState().AsRaw(),
 		ParentSpanID:  span.ParentSpanID().String(),
-		Name:          span.Name(),
+		Name:          truncateName(span.Name()),
 		Kind:          jptrace.SpanKindToString(span.Kind()),
 		StartTime:     span.StartTimestamp().AsTime(),
 		StatusCode:    span.Status().Code().String(),
 		StatusMessage: span.Status().Message(),
 		Duration:      duration,
-		ServiceName:   serviceName.Str(),
+		ServiceName:   truncateName(serviceName.Str()),
 		ScopeName:     scope.Name(),
 		ScopeVersion:  scope.Version(),
 	}

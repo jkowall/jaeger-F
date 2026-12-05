@@ -398,12 +398,17 @@ FROM trace_id_timestamps
 WHERE trace_id IN (?)
 GROUP BY trace_id`
 
+// SelectServices, SelectOperationsAllKinds and SelectOperationsByKind end in a LIMIT bound to the
+// maximum number of names the reader returns. The names come from ingested spans, so their number
+// is chosen by whoever can write spans.
 const SelectServices = `
 SELECT
     name
 FROM
     services
 GROUP BY name
+ORDER BY name
+LIMIT ?
 `
 
 const SelectOperationsAllKinds = `
@@ -415,6 +420,8 @@ FROM
 WHERE
     service_name = ?
 GROUP BY name, span_kind
+ORDER BY name, span_kind
+LIMIT ?
 `
 
 const SelectOperationsByKind = `
@@ -427,6 +434,8 @@ WHERE
     service_name = ?
     AND span_kind = ?
 GROUP BY name, span_kind
+ORDER BY name, span_kind
+LIMIT ?
 `
 
 const SelectAttributeMetadata = `

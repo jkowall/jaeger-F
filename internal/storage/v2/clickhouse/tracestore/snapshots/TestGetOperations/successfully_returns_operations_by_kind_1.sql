@@ -7,3 +7,5 @@ WHERE
     service_name = ?
     AND span_kind = ?
 GROUP BY name, span_kind
+ORDER BY name, span_kind
+LIMIT ?
