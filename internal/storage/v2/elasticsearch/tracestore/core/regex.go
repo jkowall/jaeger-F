@@ -4,6 +4,8 @@
 package core
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp/syntax"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/esclient"
 	esquery "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/query"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
@@ -40,13 +43,80 @@ func forThisEngine(pattern string) (valueMatch, error) {
 		// answers for any text it is handed.
 		return nil, fmt.Errorf("%w: %w", tracestore.ErrFilterInvalid, err)
 	}
+	// The boundary holds a pattern to the same cost, but a remote-storage client or a query
+	// interceptor can hand this reader a filter that never passed through it.
+	if err := tracestore.CheckPatternCost(pattern, parsed); err != nil {
+		return nil, err
+	}
 	lowered, err := luceneRegex(parsed)
 	if err != nil {
 		return nil, err
 	}
 	return func(field string) esquery.Query {
-		return esquery.NewRegexpQuery(field, lowered).Flags("NONE")
+		return regexpQuery(field, lowered)
 	}, nil
+}
+
+// regexpDeterminizeBudget is the max_determinized_states every regexp query is sent with. The
+// cluster's default is 10000, which lets one short pattern hold a search thread for as long as
+// compiling a large automaton takes. A pattern of the size the filter boundary admits needs far
+// less, and Lucene refuses one that needs more before building it, which the reader answers as
+// errPatternTooComplex.
+const regexpDeterminizeBudget = 100
+
+// regexpQuery is the one place a regexp query is built, so that each carries the determinize
+// budget and has the optional operators of Lucene's dialect switched off.
+func regexpQuery(field, pattern string) *esquery.RegexpQuery {
+	return esquery.NewRegexpQuery(field, pattern).Flags("NONE").MaxDeterminizedStates(regexpDeterminizeBudget)
+}
+
+// errPatternTooComplex answers a search the cluster refused because a pattern in it needed more
+// than regexpDeterminizeBudget to compile. The caller has to change the pattern, so it is an
+// invalid query rather than a fault of the store.
+var errPatternTooComplex = fmt.Errorf("%w: a pattern in the query is too complex for the trace store to compile",
+	tracestore.ErrFilterInvalid)
+
+// isPatternTooComplexError reports whether a failed search was refused by Lucene's
+// TooComplexToDeterminizeException. Elasticsearch and OpenSearch name it in the type of a root
+// cause or a shard failure, and its message starts with "Determinizing".
+func isPatternTooComplexError(err error) bool {
+	var respErr esclient.ResponseError
+	if !errors.As(err, &respErr) || len(respErr.Body) == 0 {
+		return false
+	}
+	var body struct {
+		Error any `json:"error"`
+	}
+	if json.Unmarshal(respErr.Body, &body) != nil {
+		return false
+	}
+	return mentionsTooComplex(body.Error)
+}
+
+func mentionsTooComplex(node any) bool {
+	switch n := node.(type) {
+	case map[string]any:
+		if t, ok := n["type"].(string); ok && t == "too_complex_to_determinize_exception" {
+			return true
+		}
+		if r, ok := n["reason"].(string); ok && strings.HasPrefix(r, "Determinizing ") &&
+			strings.Contains(r, " would require more than ") {
+			return true
+		}
+		for _, child := range n {
+			if mentionsTooComplex(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range n {
+			if mentionsTooComplex(child) {
+				return true
+			}
+		}
+	default:
+	}
+	return false
 }
 
 // luceneRegex writes a parsed RE2 pattern in Lucene's regexp syntax, wrapped for a whole-term match.
