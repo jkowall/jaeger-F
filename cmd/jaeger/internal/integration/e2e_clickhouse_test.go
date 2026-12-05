@@ -19,8 +19,9 @@ import (
 // configFile. The storage name also names the metrics snapshot of the run.
 func runClickHouseStorageSuite(t *testing.T, configFile string, storage string) {
 	s := &E2EStorageIntegration{
-		ConfigFile:   configFile,
-		FeatureGates: paginationGates,
+		ConfigFile:       configFile,
+		FeatureGates:     paginationGates,
+		PropagateEnvVars: clickHouseConnectionEnvVars,
 		StorageIntegration: integration.StorageIntegration{
 			CleanUp:      purge,
 			Capabilities: capabilities.ClickHouseE2E(),
@@ -103,12 +104,54 @@ func writeClickHouseHoistedConfig(t *testing.T, database string, attributeLayout
 func TestClickHouseStorage_BackwardCompatibility(t *testing.T) {
 	integration.SkipUnlessEnv(t, integration.StorageClickHouse)
 	runBackwardCompatibilityTests(t, "clickhouse", E2EStorageIntegration{
-		ConfigFile: "../../config-clickhouse.yaml",
+		ConfigFile:       "../../config-clickhouse.yaml",
+		PropagateEnvVars: clickHouseConnectionEnvVars,
 	}, compatScenario{
 		Name: "feature gates disabled on both old writer and new reader",
 		Capabilities: capabilities.
 			E2EWithoutNativeFilters().
 			WithoutPagination().
 			WithoutSpanSorting(),
+		OldConfig: connectClickHouseFromEnv,
 	})
+}
+
+// clickHouseConnectionEnvVars name the server's address and password, which config-clickhouse.yaml
+// reads from the environment and the spawned binary does not inherit.
+var clickHouseConnectionEnvVars = []string{
+	integration.ClickHouseAddressEnvVar,
+	integration.ClickHousePasswordEnvVar,
+}
+
+// connectClickHouseFromEnv writes a copy of the configuration file at path whose ClickHouse
+// backends connect to the server under test, and returns its path. An earlier revision's copy may
+// name a fixed address and password, which the compose stack no longer has. The copy refers to the
+// password through the environment, so the password is not written to disk.
+func connectClickHouseFromEnv(t *testing.T, path string) string {
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var config map[string]any
+	require.NoError(t, yaml.Unmarshal(data, &config))
+	jaegerStorage := config["extensions"].(map[string]any)["jaeger_storage"].(map[string]any)
+	for _, section := range []string{"backends", "metric_backends"} {
+		backends, _ := jaegerStorage[section].(map[string]any)
+		for _, backend := range backends {
+			clickHouse, ok := backend.(map[string]any)["clickhouse"].(map[string]any)
+			if !ok {
+				continue
+			}
+			clickHouse["addresses"] = []string{integration.ClickHouseAddress()}
+			clickHouse["auth"] = map[string]any{
+				"basic": map[string]any{
+					"username": integration.ClickHouseUsername,
+					"password": "${env:" + integration.ClickHousePasswordEnvVar + "}",
+				},
+			}
+		}
+	}
+	out, err := yaml.Marshal(config)
+	require.NoError(t, err)
+	derived := filepath.Join(t.TempDir(), filepath.Base(path))
+	require.NoError(t, os.WriteFile(derived, out, 0o600))
+	return derived
 }

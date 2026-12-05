@@ -93,6 +93,30 @@ check_service_health() {
   return 1
 }
 
+# For a service that publishes no port on the host, waits for the healthcheck of its container.
+check_container_health() {
+  local service_name=$1
+  log "Checking health of container of service: $service_name"
+
+  local wait_seconds=3
+  local container status
+  while [ $SECONDS -lt $end_time ]; do
+    container=$(docker compose -f "$compose_file" ps -q "$service_name")
+    if [[ -n "$container" ]]; then
+      status=$(docker inspect -f '{{ .State.Health.Status }}' "$container")
+      if [[ "$status" == "healthy" ]]; then
+        log "✅ $service_name is healthy"
+        return 0
+      fi
+    fi
+    log "Waiting for $service_name to be healthy..."
+    sleep $wait_seconds
+  done
+
+  log "❌ ERROR: $service_name did not become healthy in time"
+  return 1
+}
+
 # Function to check if all services are healthy
 wait_for_services_to_be_healthy() {
   log "Waiting for services to be up and running..."
@@ -105,7 +129,7 @@ wait_for_services_to_be_healthy() {
       check_service_health "Opensearch" "http://localhost:9200"
       ;;
     "clickhouse")
-      check_service_health "ClickHouse" "http://localhost:8123"
+      check_container_health "clickhouse"
       ;;
     "prometheus")
       check_service_health "Prometheus" "http://localhost:9090/query"
