@@ -19,7 +19,9 @@ services:
       - logger.org.elasticsearch.index.search.slowlog=TRACE  # Log all slow queries
 
     ports:
-      - "9200:9200"
+      # The store has no authentication, so only publish it on the host's loopback.
+      # Jaeger reaches it over the backend network.
+      - "127.0.0.1:9200:9200"
     healthcheck:
       test: [ "CMD-SHELL", "curl -f http://localhost:9200 || exit 1" ]
       interval: 10s
