@@ -713,6 +713,91 @@ func TestGetOperations(t *testing.T) {
 	}
 }
 
+func TestGetServicesStopsAtLimit(t *testing.T) {
+	data := make([]dbmodel.Service, maxListedNames+5)
+	for i := range data {
+		data[i] = dbmodel.Service{Name: fmt.Sprintf("service-%d", i)}
+	}
+	rows := &clickhousetest.Rows[dbmodel.Service]{
+		Data: data,
+		ScanFn: func(dest any, src dbmodel.Service) error {
+			svc, ok := dest.(*dbmodel.Service)
+			if !ok {
+				return errors.New("dest is not *dbmodel.Service")
+			}
+			*svc = src
+			return nil
+		},
+	}
+	conn := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectServices: {Rows: rows},
+		},
+	}
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig)
+
+	result, err := reader.GetServices(context.Background())
+
+	require.NoError(t, err)
+	require.Len(t, result, maxListedNames)
+	require.Equal(t, []any{maxListedNames}, conn.RecordedArgs[0])
+	require.True(t, rows.Closed)
+}
+
+func TestGetOperationsStopsAtLimit(t *testing.T) {
+	data := make([]dbmodel.Operation, maxListedNames+5)
+	for i := range data {
+		data[i] = dbmodel.Operation{Name: fmt.Sprintf("operation-%d", i), SpanKind: "server"}
+	}
+	tests := []struct {
+		name         string
+		query        tracestore.OperationQueryParams
+		key          string
+		expectedArgs []any
+	}{
+		{
+			name:         "all kinds",
+			query:        tracestore.OperationQueryParams{ServiceName: "serviceA"},
+			key:          sql.SelectOperationsAllKinds,
+			expectedArgs: []any{"serviceA", maxListedNames},
+		},
+		{
+			name:         "one kind",
+			query:        tracestore.OperationQueryParams{ServiceName: "serviceA", SpanKind: "server"},
+			key:          sql.SelectOperationsByKind,
+			expectedArgs: []any{"serviceA", "server", maxListedNames},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			rows := &clickhousetest.Rows[dbmodel.Operation]{
+				Data: data,
+				ScanFn: func(dest any, src dbmodel.Operation) error {
+					op, ok := dest.(*dbmodel.Operation)
+					if !ok {
+						return errors.New("dest is not *dbmodel.Operation")
+					}
+					*op = src
+					return nil
+				},
+			}
+			conn := &clickhousetest.Driver{
+				QueryResponses: map[string]*clickhousetest.QueryResponse{
+					test.key: {Rows: rows},
+				},
+			}
+			reader := NewReader(conn, NestedLayout{}, testReaderConfig)
+
+			result, err := reader.GetOperations(context.Background(), test.query)
+
+			require.NoError(t, err)
+			require.Len(t, result, maxListedNames)
+			require.Equal(t, test.expectedArgs, conn.RecordedArgs[0])
+			require.True(t, rows.Closed)
+		})
+	}
+}
+
 func TestFindTraces_Success(t *testing.T) {
 	tests := []struct {
 		name string

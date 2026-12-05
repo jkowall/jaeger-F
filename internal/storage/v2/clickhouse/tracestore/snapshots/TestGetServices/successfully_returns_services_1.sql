@@ -3,3 +3,5 @@ SELECT
 FROM
     services
 GROUP BY name
+ORDER BY name
+LIMIT ?
