@@ -81,6 +81,7 @@ type APIHandler struct {
 	apiPrefix           string
 	logger              *zap.Logger
 	tracer              trace.TracerProvider
+	allowArchive        bool
 }
 
 // NewAPIHandler returns an APIHandler
@@ -364,6 +365,10 @@ func (aH *APIHandler) parseGetTraceParameters(w http.ResponseWriter, r *http.Req
 // archiveTrace implements the REST API POST:/archive/{trace-id}.
 // It passes the traceID to queryService.ArchiveTrace for writing.
 func (aH *APIHandler) archiveTrace(w http.ResponseWriter, r *http.Request) {
+	if !aH.allowArchive {
+		aH.handleError(w, errArchiveRequiresAuth, http.StatusForbidden)
+		return
+	}
 	query, ok := aH.parseGetTraceParameters(w, r)
 	if !ok {
 		return

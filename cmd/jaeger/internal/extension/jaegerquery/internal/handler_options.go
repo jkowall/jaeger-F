@@ -48,6 +48,15 @@ func (handlerOptions) Tracer(tracer trace.TracerProvider) HandlerOption {
 	}
 }
 
+// AllowArchive creates a HandlerOption that enables POST /archive/{trace-id}.
+// It must only be enabled when a server authenticator admits every request
+// before it reaches the handler; otherwise archive requests are refused.
+func (handlerOptions) AllowArchive(allow bool) HandlerOption {
+	return func(apiHandler *APIHandler) {
+		apiHandler.allowArchive = allow
+	}
+}
+
 // MetricsQueryService creates a HandlerOption that initializes MetricsQueryService.
 func (handlerOptions) MetricsQueryService(mqs metricstore.Reader) HandlerOption {
 	return func(apiHandler *APIHandler) {

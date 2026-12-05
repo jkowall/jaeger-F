@@ -31,6 +31,7 @@ const (
 var (
 	errNilRequest           = status.Error(codes.InvalidArgument, "a nil argument is not allowed")
 	errUninitializedTraceID = status.Error(codes.InvalidArgument, "uninitialized TraceID is not allowed")
+	errArchiveRequiresAuth  = errors.New("archiving traces requires an authenticator on the query server")
 )
 
 // GRPCHandler implements the gRPC endpoint of the query service.
@@ -38,12 +39,17 @@ type GRPCHandler struct {
 	queryService *querysvc.QueryService
 	logger       *zap.Logger
 	nowFn        func() time.Time
+	allowArchive bool
 }
 
 // GRPCHandlerOptions contains optional members of GRPCHandler.
 type GRPCHandlerOptions struct {
 	Logger *zap.Logger
 	NowFn  func() time.Time
+	// AllowArchive enables ArchiveTrace. It must only be set when a server
+	// authenticator admits every call before it reaches the handler; otherwise
+	// ArchiveTrace is refused with PermissionDenied.
+	AllowArchive bool
 }
 
 // NewGRPCHandler returns a GRPCHandler.
@@ -62,6 +68,7 @@ func NewGRPCHandler(queryService *querysvc.QueryService,
 		queryService: queryService,
 		logger:       options.Logger,
 		nowFn:        options.NowFn,
+		allowArchive: options.AllowArchive,
 	}
 }
 
@@ -106,6 +113,9 @@ func (g *GRPCHandler) GetTrace(r *api_v2.GetTraceRequest, stream api_v2.QuerySer
 
 // ArchiveTrace is the gRPC handler to archive traces.
 func (g *GRPCHandler) ArchiveTrace(ctx context.Context, r *api_v2.ArchiveTraceRequest) (*api_v2.ArchiveTraceResponse, error) {
+	if !g.allowArchive {
+		return nil, status.Error(codes.PermissionDenied, errArchiveRequiresAuth.Error())
+	}
 	if r == nil {
 		return nil, errNilRequest
 	}

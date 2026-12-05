@@ -122,6 +122,12 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 	s.aiHealth = buildAIHealthChecker(&s.config.QueryOptions, telset.Logger)
 
 	archiveStorage := opts.ArchiveTraceReader != nil && opts.ArchiveTraceWriter != nil
+	if archiveStorage {
+		warnArchiveWithoutAuth(telset.Logger, &s.config.QueryOptions)
+	}
+	// The UI only uses this flag to offer archiving, which the HTTP API refuses
+	// without an authenticator.
+	archiveStorage = archiveStorage && s.config.HTTP.Auth.HasValue()
 	metricsStorage := s.config.Storage.Metrics != ""
 	backendCaps := func(r *http.Request) queryapp.BackendCapabilities {
 		searchWithoutServiceName, err := qs.SearchWithoutServiceName(r.Context())
@@ -194,6 +200,15 @@ func buildAIHealthChecker(opts *queryapp.QueryOptions, logger *zap.Logger) *aihe
 		Interval: aiCfg.HealthCheckInterval,
 		Timeout:  aiCfg.HealthCheckTimeout,
 		Logger:   logger,
+	}
+}
+
+func warnArchiveWithoutAuth(logger *zap.Logger, opts *queryapp.QueryOptions) {
+	if !opts.HTTP.Auth.HasValue() {
+		logger.Warn("Archive writes over HTTP are refused because jaeger_query.http.auth is not configured")
+	}
+	if !opts.GRPC.Auth.HasValue() {
+		logger.Warn("Archive writes over gRPC are refused because jaeger_query.grpc.auth is not configured")
 	}
 }
 

@@ -39,6 +39,8 @@ extensions:
   jaeger_query:
     storage:
       traces: some_store
+      # Archive writes are refused on the HTTP and gRPC query APIs unless
+      # http.auth / grpc.auth name an authenticator extension.
       traces_archive: another_store
     ui:
       config_file: ./cmd/jaeger/config-ui.json
