@@ -83,6 +83,11 @@ docker compose up
 docker compose -f docker-compose-elasticsearch.yml up
 ```
 
+Elasticsearch runs with security enabled and publishes port 9200 on `127.0.0.1` only, so other machines cannot reach it.
+A random password for its `elastic` user is generated when the container is created. To query the cluster yourself, read it with
+`docker compose -f docker-compose-elasticsearch.yml exec elasticsearch cat /usr/share/elasticsearch/config/elastic_password`
+and pass it with `curl -u elastic http://localhost:9200`.
+
 ```shell
 docker compose -f docker-compose-opensearch.yml up
 ```
