@@ -93,6 +93,10 @@ linters:
         - fieldalignment
         - shadow
       enable-all: true
+    nolintlint:
+      # a directive names the linter it silences and says why the finding does not apply
+      require-explanation: true
+      require-specific: true
     perfsprint:
       int-conversion: true
       err-error: true
