@@ -43,7 +43,7 @@ func (s *StorageIntegration) testGetDependenciesFromTraces(t *testing.T) {
 				expected = append(expected, model.DependencyLink{
 					Parent:    link.Caller[0],
 					Child:     link.Callee[0],
-					CallCount: uint64(link.Hops), //nolint:gosec // G115
+					CallCount: uint64(link.Hops), //nolint:gosec // G115: the expected hop counts in the fixtures are small positive numbers
 				})
 			}
 			traces, err := hopfixtures.ReadTraces(name)

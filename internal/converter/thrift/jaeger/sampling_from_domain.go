@@ -45,7 +45,7 @@ func convertRateLimitingFromDomain(s *api_v2.RateLimitingSamplingStrategy) (*sam
 		return nil, errors.New("maxTracesPerSecond is higher than int16")
 	}
 	return &sampling.RateLimitingSamplingStrategy{
-		//nolint:gosec // G115
+		//nolint:gosec // G115: values above math.MaxInt16 are rejected above; negative values are not checked
 		MaxTracesPerSecond: int16(s.GetMaxTracesPerSecond()),
 	}, nil
 }

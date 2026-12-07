@@ -214,8 +214,8 @@ func toProtoTraceSummaries(summaries []tracestore.TraceSummary) []*api_v3.TraceS
 			ss := &s.Services[j]
 			svcs[j] = &api_v3.ServiceSummary{
 				Name:           ss.Name,
-				SpanCount:      int32(ss.SpanCount),      //nolint:gosec // G115
-				ErrorSpanCount: int32(ss.ErrorSpanCount), //nolint:gosec // G115
+				SpanCount:      int32(ss.SpanCount),      //nolint:gosec // G115: the span count of one trace fits int32
+				ErrorSpanCount: int32(ss.ErrorSpanCount), //nolint:gosec // G115: the span count of one trace fits int32
 			}
 		}
 		out[i] = &api_v3.TraceSummary{
@@ -224,9 +224,9 @@ func toProtoTraceSummaries(summaries []tracestore.TraceSummary) []*api_v3.TraceS
 			RootOperationName:    s.RootOperationName,
 			MinStartTimeUnixNano: jptrace.TimeToUnixNano(s.MinStartTime),
 			MaxEndTimeUnixNano:   jptrace.TimeToUnixNano(s.MaxEndTime),
-			SpanCount:            int32(s.SpanCount),       //nolint:gosec // G115
-			ErrorSpanCount:       int32(s.ErrorSpanCount),  //nolint:gosec // G115
-			OrphanSpanCount:      int32(s.OrphanSpanCount), //nolint:gosec // G115
+			SpanCount:            int32(s.SpanCount),       //nolint:gosec // G115: the span count of one trace fits int32
+			ErrorSpanCount:       int32(s.ErrorSpanCount),  //nolint:gosec // G115: the span count of one trace fits int32
+			OrphanSpanCount:      int32(s.OrphanSpanCount), //nolint:gosec // G115: the span count of one trace fits int32
 			Services:             svcs,
 		}
 	}

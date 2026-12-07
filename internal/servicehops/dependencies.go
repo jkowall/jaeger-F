@@ -56,7 +56,7 @@ func (g *DependencyGraph) AddTrace(trace ptrace.Traces) {
 			caller: link.Caller[0],
 			callee: link.Callee[0],
 		}
-		g.callCountOf[pair] += uint64(link.Hops) //nolint:gosec // G115
+		g.callCountOf[pair] += uint64(link.Hops) //nolint:gosec // G115: Links counts hops up from zero, so the value is never negative
 	}
 }
 

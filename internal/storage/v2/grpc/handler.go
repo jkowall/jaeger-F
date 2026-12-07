@@ -203,8 +203,8 @@ func (h *Handler) FindTraceSummaries(
 			for j := range s.Services {
 				svcs[j] = &storage.ServiceSummary{
 					Name:           s.Services[j].Name,
-					SpanCount:      int32(s.Services[j].SpanCount),      //nolint:gosec // G115
-					ErrorSpanCount: int32(s.Services[j].ErrorSpanCount), //nolint:gosec // G115
+					SpanCount:      int32(s.Services[j].SpanCount),      //nolint:gosec // G115: the span count of one trace fits int32
+					ErrorSpanCount: int32(s.Services[j].ErrorSpanCount), //nolint:gosec // G115: the span count of one trace fits int32
 				}
 			}
 			batch[i] = &storage.TraceSummary{
@@ -213,9 +213,9 @@ func (h *Handler) FindTraceSummaries(
 				RootOperationName:    s.RootOperationName,
 				MinStartTimeUnixNano: jptrace.TimeToUnixNano(s.MinStartTime),
 				MaxEndTimeUnixNano:   jptrace.TimeToUnixNano(s.MaxEndTime),
-				SpanCount:            int32(s.SpanCount),       //nolint:gosec // G115
-				ErrorSpanCount:       int32(s.ErrorSpanCount),  //nolint:gosec // G115
-				OrphanSpanCount:      int32(s.OrphanSpanCount), //nolint:gosec // G115
+				SpanCount:            int32(s.SpanCount),       //nolint:gosec // G115: the span count of one trace fits int32
+				ErrorSpanCount:       int32(s.ErrorSpanCount),  //nolint:gosec // G115: the span count of one trace fits int32
+				OrphanSpanCount:      int32(s.OrphanSpanCount), //nolint:gosec // G115: the span count of one trace fits int32
 				Services:             svcs,
 			}
 		}
