@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
+	"github.com/jaegertracing/jaeger/internal/converter"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore/dbmodel"
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 )
@@ -61,20 +62,16 @@ func dbProcessToResource(process dbmodel.Process, resource pcommon.Resource) {
 
 func dbSpanToSpan(dbspan *dbmodel.Span, span ptrace.Span) {
 	span.SetTraceID(pcommon.TraceID(dbspan.TraceID))
-	//nolint:gosec // G115 // we only care about bits, not the interpretation as integer, and this conversion is bitwise lossless
-	span.SetSpanID(idutils.UInt64ToSpanID(uint64(dbspan.SpanID)))
+	span.SetSpanID(idutils.UInt64ToSpanID(converter.ReinterpretAsUint64(dbspan.SpanID)))
 	span.SetName(dbspan.OperationName)
-	//nolint:gosec // G115 // dbspan.Flags is guaranteed non-negative by schema constraints
+	//nolint:gosec // G115: span flags are a bit field, and int32 to uint32 keeps every bit
 	span.SetFlags(uint32(dbspan.Flags))
-	//nolint:gosec // G115 // epoch microseconds are semantically non-negative, safe conversion to uint64
-	span.SetStartTimestamp(dbTimeStampToOTLPTimeStamp(uint64(dbspan.StartTime)))
-	//nolint:gosec // G115 // dbspan.StartTime and dbspan.Duration is guaranteed non-negative by schema constraints
-	span.SetEndTimestamp(dbTimeStampToOTLPTimeStamp(uint64(dbspan.StartTime + dbspan.Duration)))
+	span.SetStartTimestamp(dbTimeStampToOTLPTimeStamp(converter.ReinterpretAsUint64(dbspan.StartTime)))
+	span.SetEndTimestamp(dbTimeStampToOTLPTimeStamp(converter.ReinterpretAsUint64(dbspan.StartTime + dbspan.Duration)))
 
 	parentSpanID := dbspan.ParentID
 	if parentSpanID != 0 {
-		//nolint:gosec // G115 // bit-preserving uint64<->int64 conversion for opaque span ID
-		span.SetParentSpanID(idutils.UInt64ToSpanID(uint64(parentSpanID)))
+		span.SetParentSpanID(idutils.UInt64ToSpanID(converter.ReinterpretAsUint64(parentSpanID)))
 	}
 
 	attrs := span.Attributes()
@@ -204,8 +201,7 @@ func dbLogsToSpanEvents(logs []dbmodel.Log, events ptrace.SpanEventSlice) {
 		} else {
 			event = events.AppendEmpty()
 		}
-		//nolint:gosec // G115 // dblog.Timestamp is guaranteed non-negative (epoch microseconds) by schema constraints
-		event.SetTimestamp(dbTimeStampToOTLPTimeStamp(uint64(log.Timestamp)))
+		event.SetTimestamp(dbTimeStampToOTLPTimeStamp(converter.ReinterpretAsUint64(log.Timestamp)))
 		if len(log.Fields) == 0 {
 			continue
 		}
@@ -234,8 +230,7 @@ func dbReferencesToSpanLinks(refs []dbmodel.SpanRef, excludeParentID int64, span
 
 		link := spanLinks.AppendEmpty()
 		link.SetTraceID(pcommon.TraceID(ref.TraceID))
-		//nolint:gosec // G115 // bit-preserving uint64<->int64 conversion for opaque IDs
-		link.SetSpanID(idutils.UInt64ToSpanID(uint64(ref.SpanID)))
+		link.SetSpanID(idutils.UInt64ToSpanID(converter.ReinterpretAsUint64(ref.SpanID)))
 		link.Attributes().PutStr(otelsemconv.AttributeOpentracingRefType, dbRefTypeToAttribute(ref.RefType))
 	}
 }

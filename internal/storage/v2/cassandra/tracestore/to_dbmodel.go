@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
+	"github.com/jaegertracing/jaeger/internal/converter"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore/dbmodel"
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 )
@@ -134,21 +135,18 @@ func spanToDbSpan(span ptrace.Span, scope pcommon.InstrumentationScope, process 
 		SpanID:        spanIDToDbSpanId(span.SpanID()),
 		OperationName: span.Name(),
 		Refs:          dbReferences,
-		//nolint:gosec // G115 // OTLP timestamp is nanoseconds since epoch (semantically non-negative), safe to convert to int64 microseconds
-		StartTime: int64(model.TimeAsEpochMicroseconds(startTime)),
-		//nolint:gosec // G115 // span.EndTime - span.StartTime is guaranteed non-negative by schema constraints
-		Duration: int64(model.DurationAsMicroseconds(span.EndTimestamp().AsTime().Sub(startTime))),
-		Tags:     getDbTags(span, scope),
-		Logs:     spanEventsToDbLogs(span.Events()),
-		Process:  process,
-		//nolint:gosec // G115 // span.Flags is uint32, converting to int32 for DB storage (semantically non-negative, fits in int32)
+		StartTime:     converter.ReinterpretAsInt64(model.TimeAsEpochMicroseconds(startTime)),
+		Duration:      converter.ReinterpretAsInt64(model.DurationAsMicroseconds(span.EndTimestamp().AsTime().Sub(startTime))),
+		Tags:          getDbTags(span, scope),
+		Logs:          spanEventsToDbLogs(span.Events()),
+		Process:       process,
+		//nolint:gosec // G115: span flags are a bit field, and uint32 to int32 keeps every bit
 		Flags:       int32(span.Flags()),
 		ServiceName: process.ServiceName,
 		ParentID:    spanIDToDbSpanId(span.ParentSpanID()),
 	}
 	spanHash, _ := model.HashCode(dbSpan)
-	//nolint:gosec // G115
-	dbSpan.SpanHash = int64(spanHash)
+	dbSpan.SpanHash = converter.ReinterpretAsInt64(spanHash)
 	return dbSpan
 }
 
@@ -206,8 +204,7 @@ func getDbTags(span ptrace.Span, scope pcommon.InstrumentationScope) []dbmodel.K
 }
 
 func spanIDToDbSpanId(spanID pcommon.SpanID) int64 {
-	//nolint:gosec // G115 // bit-preserving conversion between uint64 and int64 for opaque SpanID
-	return int64(binary.BigEndian.Uint64(spanID[:]))
+	return converter.ReinterpretAsInt64(binary.BigEndian.Uint64(spanID[:]))
 }
 
 // linksToDbSpanRefs constructs jaeger span references based on parent span ID and span links.
@@ -277,8 +274,7 @@ func spanEventsToDbLogs(events ptrace.SpanEventSlice) []dbmodel.Log {
 		}
 		fields = appendTagsFromAttributes(fields, event.Attributes())
 		logs = append(logs, dbmodel.Log{
-			//nolint:gosec // G115 // Timestamp is guaranteed non-negative by schema constraints
-			Timestamp: int64(model.TimeAsEpochMicroseconds(event.Timestamp().AsTime())),
+			Timestamp: converter.ReinterpretAsInt64(model.TimeAsEpochMicroseconds(event.Timestamp().AsTime())),
 			Fields:    fields,
 		})
 	}

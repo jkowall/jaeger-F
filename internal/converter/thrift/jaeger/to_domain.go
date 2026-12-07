@@ -9,6 +9,7 @@ import (
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
 	"github.com/jaegertracing/jaeger-idl/thrift-gen/jaeger"
+	"github.com/jaegertracing/jaeger/internal/converter"
 )
 
 // ToDomain transforms a set of spans and a process in jaeger.thrift format into a slice of model.Span.
@@ -47,8 +48,7 @@ func (td toDomain) ToDomainSpan(jSpan *jaeger.Span, jProcess *jaeger.Process) *m
 }
 
 func (td toDomain) transformSpan(jSpan *jaeger.Span, mProcess *model.Process) *model.Span {
-	//nolint:gosec // G115
-	traceID := model.NewTraceID(uint64(jSpan.TraceIdHigh), uint64(jSpan.TraceIdLow))
+	traceID := model.NewTraceID(converter.ReinterpretAsUint64(jSpan.TraceIdHigh), converter.ReinterpretAsUint64(jSpan.TraceIdLow))
 	// allocate extra space for future append operation
 	tags := td.getTags(jSpan.Tags, 1)
 	refs := td.getReferences(jSpan.References)
@@ -56,25 +56,21 @@ func (td toDomain) transformSpan(jSpan *jaeger.Span, mProcess *model.Process) *m
 	// might still have these IDs without representing them in the References, so we
 	// convert it back into child-of reference.
 	if jSpan.ParentSpanId != 0 {
-		//nolint:gosec // G115
-		parentSpanID := model.NewSpanID(uint64(jSpan.ParentSpanId))
+		parentSpanID := model.NewSpanID(converter.ReinterpretAsUint64(jSpan.ParentSpanId))
 		refs = model.MaybeAddParentSpanID(traceID, parentSpanID, refs)
 	}
 	return &model.Span{
-		TraceID: traceID,
-		//nolint:gosec // G115
-		SpanID:        model.NewSpanID(uint64(jSpan.SpanId)),
+		TraceID:       traceID,
+		SpanID:        model.NewSpanID(converter.ReinterpretAsUint64(jSpan.SpanId)),
 		OperationName: jSpan.OperationName,
 		References:    refs,
-		//nolint:gosec // G115
-		Flags: model.Flags(jSpan.Flags),
-		//nolint:gosec // G115
-		StartTime: model.EpochMicrosecondsAsTime(uint64(jSpan.StartTime)),
-		//nolint:gosec // G115
-		Duration: model.MicrosecondsAsDuration(uint64(jSpan.Duration)),
-		Tags:     tags,
-		Logs:     td.getLogs(jSpan.Logs),
-		Process:  mProcess,
+		//nolint:gosec // G115: span flags are a bit field, and int32 to uint32 keeps every bit
+		Flags:     model.Flags(jSpan.Flags),
+		StartTime: model.EpochMicrosecondsAsTime(converter.ReinterpretAsUint64(jSpan.StartTime)),
+		Duration:  model.MicrosecondsAsDuration(converter.ReinterpretAsUint64(jSpan.Duration)),
+		Tags:      tags,
+		Logs:      td.getLogs(jSpan.Logs),
+		Process:   mProcess,
 	}
 }
 
@@ -86,12 +82,10 @@ func (toDomain) getReferences(jRefs []*jaeger.SpanRef) []model.SpanRef {
 	mRefs := make([]model.SpanRef, len(jRefs))
 	for idx, jRef := range jRefs {
 		mRefs[idx] = model.SpanRef{
-			//nolint:gosec // G115
+			//nolint:gosec // G115: Thrift decodes this enum from an i32, so the value fits
 			RefType: model.SpanRefType(int(jRef.RefType)),
-			//nolint:gosec // G115
-			TraceID: model.NewTraceID(uint64(jRef.TraceIdHigh), uint64(jRef.TraceIdLow)),
-			//nolint:gosec // G115
-			SpanID: model.NewSpanID(uint64(jRef.SpanId)),
+			TraceID: model.NewTraceID(converter.ReinterpretAsUint64(jRef.TraceIdHigh), converter.ReinterpretAsUint64(jRef.TraceIdLow)),
+			SpanID:  model.NewSpanID(converter.ReinterpretAsUint64(jRef.SpanId)),
 		}
 	}
 
@@ -149,8 +143,7 @@ func (td toDomain) getLogs(logs []*jaeger.Log) []model.Log {
 	retMe := make([]model.Log, len(logs))
 	for i, log := range logs {
 		retMe[i] = model.Log{
-			//nolint:gosec // G115
-			Timestamp: model.EpochMicrosecondsAsTime(uint64(log.Timestamp)),
+			Timestamp: model.EpochMicrosecondsAsTime(converter.ReinterpretAsUint64(log.Timestamp)),
 			Fields:    td.getTags(log.Fields, 0),
 		}
 	}

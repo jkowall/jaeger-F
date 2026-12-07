@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
+	"github.com/jaegertracing/jaeger/internal/converter"
 	"github.com/jaegertracing/jaeger/internal/metrics"
 	"github.com/jaegertracing/jaeger/internal/storage/cassandra"
 	casmetrics "github.com/jaegertracing/jaeger/internal/storage/cassandra/metrics"
@@ -199,8 +200,7 @@ func (s *SpanWriter) writeIndexes(ds *dbmodel.Span) error {
 	}
 
 	if s.indexFilter(ds, dbmodel.DurationIndex) {
-		//nolint:gosec // G115
-		if err := s.indexByDuration(ds, model.EpochMicrosecondsAsTime(uint64(ds.StartTime))); err != nil {
+		if err := s.indexByDuration(ds, model.EpochMicrosecondsAsTime(converter.ReinterpretAsUint64(ds.StartTime))); err != nil {
 			return s.logError(ds, err, "Failed to index duration", s.logger)
 		}
 	}
@@ -244,8 +244,7 @@ func (s *SpanWriter) indexByDuration(span *dbmodel.Span, startTime time.Time) er
 }
 
 func (s *SpanWriter) indexByService(span *dbmodel.Span) error {
-	//nolint:gosec // G115
-	bucketNo := uint64(span.SpanHash) % defaultNumBuckets
+	bucketNo := converter.ReinterpretAsUint64(span.SpanHash) % defaultNumBuckets
 	query := s.session.Query(serviceNameIndex)
 	q := query.Bind(span.Process.ServiceName, bucketNo, span.StartTime, span.TraceID)
 	return s.writerMetrics.serviceNameIndex.Exec(q, s.logger)
