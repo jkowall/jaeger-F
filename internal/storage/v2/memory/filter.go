@@ -921,9 +921,9 @@ func resolveSpanField(name string, span ptrace.Span) []evalValue {
 		}
 		return []evalValue{stringValue(kind)}
 	case expression.SpanFieldStartTime:
-		return []evalValue{intValue(int64(span.StartTimestamp()))} //nolint:gosec // G115
+		return []evalValue{intValue(span.StartTimestamp().AsTime().UnixNano())}
 	case expression.SpanFieldEndTime:
-		return []evalValue{intValue(int64(span.EndTimestamp()))} //nolint:gosec // G115
+		return []evalValue{intValue(span.EndTimestamp().AsTime().UnixNano())}
 	case expression.SpanFieldDuration:
 		dur := span.EndTimestamp().AsTime().Sub(span.StartTimestamp().AsTime())
 		return []evalValue{intValue(dur.Nanoseconds())}
@@ -984,7 +984,7 @@ func resolveEventField(name string, event ptrace.SpanEvent, span ptrace.Span) []
 	case expression.EventFieldName:
 		return []evalValue{stringValue(event.Name())}
 	case expression.EventFieldTime:
-		return []evalValue{intValue(int64(event.Timestamp()))} //nolint:gosec // G115
+		return []evalValue{intValue(event.Timestamp().AsTime().UnixNano())}
 	case expression.EventFieldTimeSinceStart:
 		offset := event.Timestamp().AsTime().Sub(span.StartTimestamp().AsTime())
 		return []evalValue{intValue(offset.Nanoseconds())}

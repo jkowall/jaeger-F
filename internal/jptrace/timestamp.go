@@ -3,7 +3,11 @@
 
 package jptrace
 
-import "time"
+import (
+	"time"
+
+	"go.opentelemetry.io/collector/pdata/pcommon"
+)
 
 // TimeToUnixNano converts t to Unix nanoseconds as uint64.
 // Returns 0 for zero or pre-epoch times so the proto3 default value is used
@@ -25,5 +29,5 @@ func UnixNanoToTime(nano uint64) time.Time {
 	if nano == 0 {
 		return time.Time{}
 	}
-	return time.Unix(0, int64(nano)).UTC() //nolint:gosec // G115
+	return pcommon.Timestamp(nano).AsTime()
 }
