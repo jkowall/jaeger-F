@@ -25,6 +25,7 @@ const (
 	defaultAttributeMetadataCacheTTL     = time.Hour
 	defaultAttributeMetadataCacheMaxSize = 1000
 	defaultAttributeLayout               = "nested"
+	defaultTTL                           = 7 * 24 * time.Hour
 )
 
 type Configuration struct {
@@ -64,7 +65,9 @@ type Configuration struct {
 	// Default is 1000. 0 disables caching.
 	AttributeMetadataCacheMaxSize int `mapstructure:"attribute_metadata_cache_max_size"`
 	// TTL is the Time-To-Live for spans in the database.
-	// Data older than this will be automatically deleted. 0 means disabled.
+	// Data older than this will be automatically deleted. Default is 7 days. 0 means disabled.
+	// Independently of the TTL, the writer drops spans that started more than the TTL or
+	// 366 days ago, whichever is shorter, or more than 24 hours ahead of its clock.
 	TTL time.Duration `mapstructure:"ttl"`
 	// HoistedAttributes lists the attributes that the spans table copies into dedicated
 	// MATERIALIZED columns. CreateSchema adds the columns to a table it creates; an existing
@@ -229,6 +232,7 @@ func DefaultConfiguration() Configuration {
 		AttributeMetadataCacheTTL:     defaultAttributeMetadataCacheTTL,
 		AttributeMetadataCacheMaxSize: defaultAttributeMetadataCacheMaxSize,
 		AttributeLayout:               defaultAttributeLayout,
+		TTL:                           defaultTTL,
 	}
 }
 

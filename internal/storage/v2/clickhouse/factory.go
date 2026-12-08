@@ -307,7 +307,10 @@ func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
 }
 
 func (f *Factory) CreateTraceWriter() (tracestore.Writer, error) {
-	return chtracestore.NewWriter(f.conn, f.attributeLayout), nil
+	return chtracestore.NewWriter(f.conn, f.attributeLayout,
+		chtracestore.WithLogger(f.telset.Logger),
+		chtracestore.WithRetention(f.config.TTL),
+	), nil
 }
 
 func (f *Factory) CreateDependencyReader() (depstore.Reader, error) {
