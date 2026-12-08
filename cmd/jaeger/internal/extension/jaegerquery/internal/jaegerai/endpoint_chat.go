@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -138,9 +140,47 @@ func (h *chatEndpoint) trustOrigins(origins []string) {
 	}
 }
 
+// isRebindingRequest reports whether r arrived on a loopback address with a Host
+// header that is not a loopback name, the same rule the telemetry MCP endpoint
+// applies (see mcptools.StreamableHTTPConfig.DisableLocalhostProtection). The Host
+// is judged as written and never resolved: after a rebind the attacker's name
+// resolves to loopback, so a lookup would vouch for it.
+func isRebindingRequest(r *http.Request) bool {
+	local, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok || local == nil {
+		return false
+	}
+	return isLoopbackHostPort(local.String()) && !isLoopbackHostPort(r.Host)
+}
+
+// isLoopbackHostPort reports whether hostport, with or without a port, is
+// "localhost" or a loopback IP literal.
+func isLoopbackHostPort(hostport string) bool {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host = strings.TrimSuffix(strings.TrimPrefix(hostport, "["), "]")
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.IsLoopback()
+}
+
 func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Only POST method is supported", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Refuse DNS rebinding before anything reaches the agent. A page served from
+	// an attacker's name stays same-origin after that name is rebound to loopback,
+	// so the cross-origin check below lets it through; only the Host header, which
+	// the browser fills with the attacker's name, gives it away.
+	if isRebindingRequest(r) {
+		h.Logger.Debug("Rejected AI chat request with a non-loopback Host on a loopback connection",
+			zap.String("host", r.Host))
+		http.Error(w, "Forbidden: invalid Host header", http.StatusForbidden)
 		return
 	}
 
