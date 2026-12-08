@@ -181,17 +181,12 @@ func (st *Store) FindSpans(ctx context.Context, query tracestore.SpanQueryParams
 func (st *Store) FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
 	m := st.getTenant(tenancy.GetTenant(ctx))
 	return func(yield func([]ptrace.Traces, error) bool) {
-		traceAndIds, err := m.findTraceAndIds(query)
+		traces, err := m.findTraces(query)
 		if err != nil {
 			yield(nil, err)
 			return
 		}
-		for i := range traceAndIds {
-			trace, err := cloneTrace(traceAndIds[i].trace)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
+		for _, trace := range traces {
 			if !yield([]ptrace.Traces{trace}, nil) {
 				return
 			}
@@ -252,13 +247,12 @@ func (st *Store) FindTraceIDs(ctx context.Context, query tracestore.TraceQueryPa
 func (st *Store) GetTraces(ctx context.Context, traceIDs ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
 	m := st.getTenant(tenancy.GetTenant(ctx))
 	return func(yield func([]ptrace.Traces, error) bool) {
-		traces := m.getTraces(traceIDs...)
-		for i := range traces {
-			trace, err := cloneTrace(traces[i])
-			if err != nil {
-				yield(nil, err)
-				return
-			}
+		traces, err := m.getTraces(traceIDs...)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		for _, trace := range traces {
 			if !yield([]ptrace.Traces{trace}, nil) {
 				return
 			}
@@ -266,9 +260,11 @@ func (st *Store) GetTraces(ctx context.Context, traceIDs ...tracestore.GetTraceP
 	}
 }
 
-// cloneTrace deep-copies a stored trace before it is handed to a reader.
+// cloneTrace deep-copies a stored trace before it is handed to a reader. The
+// caller must hold the tenant's read lock, because storeTraces appends to a
+// stored trace in place under the write lock.
 //
-// The Tenant accessors return the ptrace.Traces the store holds, and pdata
+// The Tenant holds ptrace.Traces values, and pdata
 // handles are references into shared backing storage, so without this copy a
 // reader that modifies what it received would rewrite the stored trace for
 // every later reader. Query-time adjusters do exactly that — the adjuster

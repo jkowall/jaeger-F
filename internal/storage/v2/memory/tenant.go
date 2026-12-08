@@ -144,25 +144,61 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 }
 
 // findTraceAndIds returns references to the traces the store holds, not copies,
-// so that FindTraceIDs pays nothing for trace data it discards. Anything that
-// hands the traces to a reader must pass them through cloneTrace first.
+// so that FindTraceIDs pays nothing for trace data it discards. The references
+// must not be read once it returns: storeTraces appends to a stored trace in
+// place, so only the ids are safe to use. A reader that receives the traces
+// goes through findTraces instead.
 func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndId, error) {
+	var traceAndIds []traceAndId
+	err := t.searchTraces(query, func(entry traceAndId) error {
+		traceAndIds = append(traceAndIds, entry)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return traceAndIds, nil
+}
+
+// findTraces returns copies of the traces findTraceAndIds matches. Each copy is
+// made before the read lock is released, since a concurrent storeTraces appends
+// to the stored trace under the write lock.
+func (t *Tenant) findTraces(query tracestore.TraceQueryParams) ([]ptrace.Traces, error) {
+	var traces []ptrace.Traces
+	err := t.searchTraces(query, func(entry traceAndId) error {
+		trace, err := cloneTrace(entry.trace)
+		if err != nil {
+			return err
+		}
+		traces = append(traces, trace)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return traces, nil
+}
+
+// searchTraces calls visit, with the read lock held, on the most recently
+// written traces that match query, up to query.SearchDepth of them. It stops at
+// the first error visit returns.
+func (t *Tenant) searchTraces(query tracestore.TraceQueryParams, visit func(traceAndId) error) error {
 	if query.SearchDepth == 0 {
-		return nil, errInvalidSearchDepth
+		return errInvalidSearchDepth
 	}
 	// The query service bounds SearchDepth without knowing this store's capacity,
 	// so a depth above MaxTraces asks for every trace the store can hold.
 	searchDepth := min(query.SearchDepth, t.config.MaxTraces)
 	filter, err := prepareFilter(query.Filter)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	traceAndIds := make([]traceAndId, 0, searchDepth)
+	var found uint64
 	n := len(t.traces)
 	for i := range t.traces {
-		if uint64(len(traceAndIds)) == uint64(searchDepth) {
+		if found == uint64(searchDepth) {
 			break
 		}
 		index := (t.mostRecent - i + n) % n
@@ -173,10 +209,13 @@ func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndI
 			break
 		}
 		if validTrace(traceById.trace, query, filter) {
-			traceAndIds = append(traceAndIds, traceById)
+			if err := visit(traceById); err != nil {
+				return err
+			}
+			found++
 		}
 	}
-	return traceAndIds, nil
+	return nil
 }
 
 // findSpans returns one page of the spans, across all traces, that start
@@ -307,19 +346,23 @@ func spanStartsWithin(span ptrace.Span, startTimeMin, startTimeMax time.Time) bo
 	return true
 }
 
-// getTraces returns references to the traces the store holds, not copies; see
-// findTraceAndIds. Callers must clone before handing them to a reader.
-func (t *Tenant) getTraces(traceIds ...tracestore.GetTraceParams) []ptrace.Traces {
+// getTraces returns copies of the stored traces with the given ids, made while
+// the read lock is held; see findTraces.
+func (t *Tenant) getTraces(traceIds ...tracestore.GetTraceParams) ([]ptrace.Traces, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	traces := make([]ptrace.Traces, 0)
 	for i := range traceIds {
 		index, ok := t.ids[traceIds[i].TraceID]
 		if ok {
-			traces = append(traces, t.traces[index].trace)
+			trace, err := cloneTrace(t.traces[index].trace)
+			if err != nil {
+				return nil, err
+			}
+			traces = append(traces, trace)
 		}
 	}
-	return traces
+	return traces, nil
 }
 
 func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.DependencyLink, error) {
