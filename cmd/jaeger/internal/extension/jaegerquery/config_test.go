@@ -105,7 +105,7 @@ func TestValidateRecursesIntoMCPConfig(t *testing.T) {
 		QueryOptions: queryapp.DefaultQueryOptions(),
 	}
 	cfg.AI = configoptional.Some(jaegerai.Config{
-		AgentURL:           jaegerai.DefaultAgentURL,
+		AgentURL:           "ws://localhost:16688",
 		MaxRequestBodySize: jaegerai.DefaultMaxRequestBodySize,
 		MCP:                configoptional.Some(jaegerai.MCPConfig{BaseURL: "not-a-url"}),
 	})
@@ -125,7 +125,7 @@ func TestValidateRejectsAIAuthWithoutAuthenticator(t *testing.T) {
 		QueryOptions: queryapp.DefaultQueryOptions(),
 	}
 	ai := jaegerai.Config{
-		AgentURL:           jaegerai.DefaultAgentURL,
+		AgentURL:           "ws://localhost:16688",
 		MaxRequestBodySize: jaegerai.DefaultMaxRequestBodySize,
 	}
 	ai.Auth = configoptional.Some(confighttp.AuthConfig{})
