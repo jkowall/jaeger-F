@@ -19,7 +19,10 @@ service:
         - pull:
             exporter:
               prometheus:
-                host: "${env:JAEGER_LISTEN_HOST:-localhost}"
+                # Diagnostic endpoints have no authenticator, so they stay on loopback
+                # even when JAEGER_LISTEN_HOST exposes the other ports (as the image does).
+                # Pass a --config to scrape remotely.
+                host: localhost
                 port: 8888
     logs:
       level: info
@@ -60,13 +63,14 @@ extensions:
       endpoint: "${env:JAEGER_LISTEN_HOST:-localhost}:13133"
     grpc:
 
+  # Loopback only, like the Prometheus reader in service.telemetry.
   expvar:
-    endpoint: "${env:JAEGER_LISTEN_HOST:-localhost}:27777"
+    endpoint: "localhost:27777"
 
   zpages:
     # for some reason the official extension listens on ephemeral port 55679
     # so we override it with a normal port
-    endpoint: "${env:JAEGER_LISTEN_HOST:-localhost}:27778"
+    endpoint: "localhost:27778"
 
 receivers:
   otlp:
