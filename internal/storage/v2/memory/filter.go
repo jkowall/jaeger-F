@@ -201,7 +201,30 @@ func errArity(filter *expression.Call) error {
 type preparedFilter struct {
 	call    *expression.Call
 	regexps map[*expression.Call]*regexp.Regexp
+	// nestedScans lists the nodes of call that walk a span's events or links inside a some.
+	nestedScans []nestedScan
 }
+
+// nestedScan is a node of a filter that walks a span's events or links once for each element an
+// enclosing some binds: a some itself, or a predicate that reads a collection no enclosing some
+// binds. Evaluating it costs the product of those collections' sizes rather than their sum.
+type nestedScan struct {
+	// outerEvents and outerLinks count the enclosing some quantifiers over each collection.
+	outerEvents, outerLinks int
+	// events and links say which collections the node walks.
+	events, links bool
+}
+
+// maxNestedScansPerElement bounds the work every nestedScan of a filter may do on one span
+// together, in elements visited, as a multiple of the span's events and links. A span on which
+// the filter would visit more is refused rather than evaluated while the tenant's lock keeps
+// writers out. The bound does not grow with the filter, so adding nodes to a filter does not buy
+// a larger product.
+const maxNestedScansPerElement = 64
+
+var errFilterTooCostly = fmt.Errorf(
+	"%w: it would walk the events or links of a span once for each of its events or links, and the span holds too many to do that",
+	tracestore.ErrFilterUnsupported)
 
 // prepareFilter validates the filter's shape and compiles the pattern of every
 // regex predicate. A nil filter prepares to one that matches every span.
@@ -220,7 +243,88 @@ func prepareFilter(filter *expression.Call) (preparedFilter, error) {
 	if err := p.compileRegexps(filter); err != nil {
 		return preparedFilter{}, err
 	}
+	p.nestedScans = findNestedScans(filter, 0, 0, nil)
 	return p, nil
+}
+
+// findNestedScans appends to scans every node of call that is a nestedScan, given that call sits
+// inside outerEvents some quantifiers over events and outerLinks over links.
+func findNestedScans(call *expression.Call, outerEvents, outerLinks int, scans []nestedScan) []nestedScan {
+	if call == nil {
+		return scans
+	}
+	nested := outerEvents+outerLinks > 0
+	switch call.Op {
+	case expression.OpAnd, expression.OpOr, expression.OpNot:
+		for _, arg := range call.Args {
+			if c, ok := arg.(*expression.Call); ok {
+				scans = findNestedScans(c, outerEvents, outerLinks, scans)
+			}
+		}
+	case expression.OpSome:
+		collection, _ := call.Args[0].(*expression.NestedRef)
+		body, _ := call.Args[1].(*expression.Call)
+		if collection == nil {
+			break
+		}
+		switch collection.Level {
+		case expression.LevelEvent:
+			if nested {
+				scans = append(scans, nestedScan{outerEvents: outerEvents, outerLinks: outerLinks, events: true})
+			}
+			scans = findNestedScans(body, outerEvents+1, outerLinks, scans)
+		case expression.LevelLink:
+			if nested {
+				scans = append(scans, nestedScan{outerEvents: outerEvents, outerLinks: outerLinks, links: true})
+			}
+			scans = findNestedScans(body, outerEvents, outerLinks+1, scans)
+		default:
+		}
+	default:
+		scan := nestedScan{outerEvents: outerEvents, outerLinks: outerLinks}
+		for _, arg := range call.Args {
+			switch referenceLevel(arg) {
+			case expression.LevelEvent:
+				scan.events = scan.events || outerEvents == 0
+			case expression.LevelLink:
+				scan.links = scan.links || outerLinks == 0
+			default:
+			}
+		}
+		if nested && (scan.events || scan.links) {
+			scans = append(scans, scan)
+		}
+	}
+	return scans
+}
+
+func referenceLevel(e expression.Expression) expression.Level {
+	switch ref := e.(type) {
+	case *expression.AttributeRef:
+		return ref.Level
+	case *expression.FieldRef:
+		return ref.Level
+	default:
+		return ""
+	}
+}
+
+// affordable reports whether the filter's nestedScans stay within maxNestedScansPerElement on a
+// span with the given number of events and links.
+func (p preparedFilter) affordable(events, links int) bool {
+	limit := float64(maxNestedScansPerElement * (1 + events + links))
+	var cost float64
+	for _, s := range p.nestedScans {
+		var walked float64
+		if s.events {
+			walked += float64(events)
+		}
+		if s.links {
+			walked += float64(links)
+		}
+		cost += walked * math.Pow(float64(events), float64(s.outerEvents)) * math.Pow(float64(links), float64(s.outerLinks))
+	}
+	return cost <= limit
 }
 
 func (p preparedFilter) compileRegexps(filter *expression.Call) error {
@@ -255,23 +359,27 @@ func (p preparedFilter) compileRegexps(filter *expression.Call) error {
 }
 
 // matchesFilter reports whether a span, in the context of its resource and
-// scope, satisfies filter.
+// scope, satisfies filter. It refuses with errFilterTooCostly a span on which
+// the filter's nestedScans would exceed maxNestedScansPerElement.
 func matchesFilter(
 	filter preparedFilter,
 	resource pcommon.Resource,
 	scope pcommon.InstrumentationScope,
 	span ptrace.Span,
 	resourceSchemaURL, scopeSchemaURL string,
-) bool {
+) (bool, error) {
 	if filter.call == nil {
-		return true
+		return true, nil
+	}
+	if !filter.affordable(span.Events().Len(), span.Links().Len()) {
+		return false, errFilterTooCostly
 	}
 	ctx := filterCtx{
 		resource: resource, scope: scope, span: span,
 		resourceSchemaURL: resourceSchemaURL, scopeSchemaURL: scopeSchemaURL,
 		regexps: filter.regexps,
 	}
-	return evalPredicate(filter.call, ctx)
+	return evalPredicate(filter.call, ctx), nil
 }
 
 // evalPredicate evaluates a boolean-valued expression: a Call applying one of
@@ -343,7 +451,7 @@ func evalPredicate(expr expression.Expression, ctx filterCtx) bool {
 // predicate false, since a leaf comparison other than a boolean `not` never
 // turns absence or incomparability into a match.
 func anyPairMatches(left, right expression.Expression, ctx filterCtx, test func(c int) bool) bool {
-	return anyComparablePair(left, right, ctx, func(a, b evalValue) bool { return test(compareValues(a, b)) })
+	return pairOutcomes(resolveOperand(left, ctx), resolveOperand(right, ctx), false).satisfies(test)
 }
 
 // orderedPairMatches is anyPairMatches for gt, lt, gte and lte. A boolean has no
@@ -351,21 +459,136 @@ func anyPairMatches(left, right expression.Expression, ctx filterCtx, test func(
 // field, but an attribute's type is known only here, so a boolean pair is
 // refused here rather than ordered.
 func orderedPairMatches(left, right expression.Expression, ctx filterCtx, test func(c int) bool) bool {
-	return anyComparablePair(left, right, ctx, func(a, b evalValue) bool { return a.kind != kindBool && test(compareValues(a, b)) })
+	return pairOutcomes(resolveOperand(left, ctx), resolveOperand(right, ctx), true).satisfies(test)
 }
 
-func anyComparablePair(left, right expression.Expression, ctx filterCtx, test func(a, b evalValue) bool) bool {
-	lv := resolveOperand(left, ctx)
-	rv := resolveOperand(right, ctx)
+// pairOutcome is a set of the signs compareValues returned across the pairs of two operands'
+// values. Every comparison operator's test depends only on that sign.
+type pairOutcome uint8
+
+const (
+	outcomeLess pairOutcome = 1 << iota
+	outcomeEqual
+	outcomeGreater
+
+	allOutcomes = outcomeLess | outcomeEqual | outcomeGreater
+)
+
+func outcomeOf(c int) pairOutcome {
+	switch {
+	case c < 0:
+		return outcomeLess
+	case c > 0:
+		return outcomeGreater
+	default:
+		return outcomeEqual
+	}
+}
+
+func (o pairOutcome) satisfies(test func(c int) bool) bool {
+	return (o&outcomeLess != 0 && test(-1)) ||
+		(o&outcomeEqual != 0 && test(0)) ||
+		(o&outcomeGreater != 0 && test(1))
+}
+
+// pairOutcomes collects the outcomes of comparing each value of lv with each value of rv, over the
+// pairs resolveComparable accepts and, when ordered, leaving out boolean pairs.
+//
+// Both operands hold several values only when both are event or link references outside some
+// (RFC 0005 §5.5). Visiting every pair would then cost the product of the span's events or links,
+// so the outcomes are read off each side's sorted values instead. Only a reference resolves to
+// more than one value, and a value read off a span is never untyped or a typed constant, so
+// sortValues has no such value to resolve.
+func pairOutcomes(lv, rv []evalValue, ordered bool) pairOutcome {
+	if len(lv) > 1 && len(rv) > 1 {
+		return sortValues(lv).outcomes(sortValues(rv), ordered)
+	}
+	var out pairOutcome
 	for _, a := range lv {
 		for _, b := range rv {
 			ca, cb, ok := resolveComparable(a, b)
-			if ok && test(ca, cb) {
-				return true
+			if !ok || (ordered && ca.kind == kindBool) {
+				continue
+			}
+			out |= outcomeOf(compareValues(ca, cb))
+			if out == allOutcomes {
+				return out
 			}
 		}
 	}
-	return false
+	return out
+}
+
+// sortedValues holds an operand's values grouped by the kinds that compare with each other, with
+// the numbers and the strings sorted. An opaque value or a NaN compares with nothing and is left
+// out, as resolveComparable leaves out every pair holding one.
+type sortedValues struct {
+	nums     []evalValue
+	strs     []string
+	hasTrue  bool
+	hasFalse bool
+}
+
+func sortValues(values []evalValue) sortedValues {
+	var s sortedValues
+	for _, v := range values {
+		switch {
+		case v.kind == kindInt || (v.kind == kindDouble && !math.IsNaN(v.num)):
+			s.nums = append(s.nums, v)
+		case v.kind == kindString:
+			s.strs = append(s.strs, v.str)
+		case v.kind == kindBool:
+			s.hasTrue = s.hasTrue || v.boolean
+			s.hasFalse = s.hasFalse || !v.boolean
+		default:
+		}
+	}
+	// compareValues orders integers and doubles by the exact values they hold, which is a total
+	// order once NaN is left out.
+	slices.SortFunc(s.nums, compareValues)
+	slices.Sort(s.strs)
+	return s
+}
+
+func (l sortedValues) outcomes(r sortedValues, ordered bool) pairOutcome {
+	out := sortedOutcomes(l.nums, r.nums, compareValues) | sortedOutcomes(l.strs, r.strs, strings.Compare)
+	if ordered {
+		return out
+	}
+	if l.hasFalse && r.hasTrue {
+		out |= outcomeLess
+	}
+	if (l.hasTrue && r.hasTrue) || (l.hasFalse && r.hasFalse) {
+		out |= outcomeEqual
+	}
+	if l.hasTrue && r.hasFalse {
+		out |= outcomeGreater
+	}
+	return out
+}
+
+// sortedOutcomes reads the outcomes of comparing each element of l with each element of r off the
+// two sorted slices: some pair is less when the least of l is below the greatest of r, some pair
+// is greater when the greatest of l is above the least of r, and some pair is equal when a binary
+// search of r finds an element of l.
+func sortedOutcomes[T any](l, r []T, compare func(a, b T) int) pairOutcome {
+	if len(l) == 0 || len(r) == 0 {
+		return 0
+	}
+	var out pairOutcome
+	if compare(l[0], r[len(r)-1]) < 0 {
+		out |= outcomeLess
+	}
+	if compare(l[len(l)-1], r[0]) > 0 {
+		out |= outcomeGreater
+	}
+	for _, a := range l {
+		if _, found := slices.BinarySearchFunc(r, a, compare); found {
+			out |= outcomeEqual
+			break
+		}
+	}
+	return out
 }
 
 // leafPresentAndNoPairMatches implements the negated-leaf rule (RFC 0005
@@ -384,15 +607,7 @@ func leafPresentAndNoPairMatches(left, right expression.Expression, ctx filterCt
 	if len(lv) == 0 || len(rv) == 0 {
 		return false
 	}
-	for _, a := range lv {
-		for _, b := range rv {
-			ca, cb, ok := resolveComparable(a, b)
-			if ok && test(compareValues(ca, cb)) {
-				return false
-			}
-		}
-	}
-	return true
+	return !pairOutcomes(lv, rv, false).satisfies(test)
 }
 
 // resolveComparable prepares a pair of resolved operands for compareValues.

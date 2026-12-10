@@ -85,7 +85,9 @@ func newFilterFixture(t *testing.T) filterFixture {
 func (f filterFixture) matches(filter *expression.Call) bool {
 	prepared, err := prepareFilter(filter)
 	require.NoError(f.t, err)
-	return matchesFilter(prepared, f.resource, f.scope, f.span, f.resourceSchemaURL, f.scopeSchemaURL)
+	matched, err := matchesFilter(prepared, f.resource, f.scope, f.span, f.resourceSchemaURL, f.scopeSchemaURL)
+	require.NoError(f.t, err)
+	return matched
 }
 
 // evaluates runs the evaluator on a filter prepareFilter would refuse, for the tests of the
@@ -882,8 +884,9 @@ func TestPrepareFilter_Regex(t *testing.T) {
 
 	prepared, err = prepareFilter(nil)
 	require.NoError(t, err)
-	assert.True(t, matchesFilter(prepared, pcommon.NewResource(), pcommon.NewInstrumentationScope(), ptrace.NewSpan(), "", ""),
-		"no filter matches every span")
+	matched, err := matchesFilter(prepared, pcommon.NewResource(), pcommon.NewInstrumentationScope(), ptrace.NewSpan(), "", "")
+	require.NoError(t, err)
+	assert.True(t, matched, "no filter matches every span")
 }
 
 // TestMatchesFilter_BooleanHasNoOrder pins RFC 0005 §5.3 for an attribute, whose type the query
