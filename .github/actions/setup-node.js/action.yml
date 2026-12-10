@@ -13,9 +13,8 @@ runs:
         package_json_file: jaeger-ui/package.json
 
     # The Node.js version comes from jaeger-ui's package.json "engines" field.
-    # No dependency cache: the UI build usually downloads prebuilt release assets
-    # (see rebuild-ui.sh) and never runs `pnpm install`, so there is no pnpm store
-    # to cache, and a cache-save step would fail on the missing path.
+    # No dependency cache is configured; rebuild-ui.sh runs `pnpm install` from
+    # jaeger-ui's committed lockfile on every UI build.
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version-file: jaeger-ui/package.json
