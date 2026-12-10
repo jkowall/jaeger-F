@@ -129,6 +129,11 @@ type GetTraceParams struct {
 // several stores.
 const MaxSearchDepth uint32 = 10000
 
+// MaxAttributePredicates is the most attribute predicates one trace search may carry. Backends
+// such as Cassandra and Badger run one index read per predicate, each up to a multiple of
+// SearchDepth rows, so the count bounds the work a single search can fan out into.
+const MaxAttributePredicates = 32
+
 // PageChunk carries one streamed chunk of a page. A page may span several chunks
 // to satisfy transport message limits without changing the page boundary.
 // NextPageToken is set only on the final chunk: an empty token there means

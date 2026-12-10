@@ -46,6 +46,18 @@ func (q TraceQueryParams) EnsureFilterStandsAlone() error {
 		ErrFilterInvalid, set)
 }
 
+// EnsureAttributesBounded refuses a query that carries more than MaxAttributePredicates
+// attribute predicates. Every wire that builds a query from a caller's attribute list runs it
+// before a Reader is called, and so does the query service after rewriting a filter into
+// attributes, since that rewrite can produce the same fan-out.
+func (q TraceQueryParams) EnsureAttributesBounded() error {
+	if q.Attributes == (pcommon.Map{}) || q.Attributes.Len() <= MaxAttributePredicates {
+		return nil
+	}
+	return fmt.Errorf("%w: a search may carry at most %d attribute predicates, got %d",
+		ErrInvalidQuery, MaxAttributePredicates, q.Attributes.Len())
+}
+
 // EnsureSupported walks the filter and refuses the first predicate the Reader did not declare it
 // can evaluate.
 func (c FilterCapabilities) EnsureSupported(filter *expression.Call) error {
