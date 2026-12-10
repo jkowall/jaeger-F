@@ -510,23 +510,53 @@ GROUP BY
 ORDER BY
     ts`
 
+// MaxOperationSeries is the most (service, operation) series that a Select*ByOperation
+// statement returns. Each statement keeps the series with the most spans in the window,
+// and its LIMIT must equal this value.
+const MaxOperationSeries = 100
+
 const SelectLatenciesByOperation = `
 SELECT
-    toStartOfInterval(start_time, toIntervalSecond(?)) AS ts,
+    point.1 AS ts,
     service_name,
     name,
-    quantile(?)(duration) / 1e6 AS val
+    point.2 AS val
 FROM
-    spans
-WHERE
-    start_time >= ?
-    AND start_time < ?
-    AND service_name IN (?)
-    AND kind IN (?)
-GROUP BY
-    ts,
-    service_name,
-    name
+    (
+        SELECT
+            service_name,
+            name,
+            groupArray((ts, val)) AS points
+        FROM
+            (
+                SELECT
+                    toStartOfInterval(start_time, toIntervalSecond(?)) AS ts,
+                    service_name,
+                    name,
+                    quantile(?)(duration) / 1e6 AS val,
+                    count() AS span_count
+                FROM
+                    spans
+                WHERE
+                    start_time >= ?
+                    AND start_time < ?
+                    AND service_name IN (?)
+                    AND kind IN (?)
+                GROUP BY
+                    ts,
+                    service_name,
+                    name
+            )
+        GROUP BY
+            service_name,
+            name
+        ORDER BY
+            sum(span_count) DESC,
+            service_name,
+            name
+        LIMIT
+            100
+    ) ARRAY JOIN points AS point
 ORDER BY
     ts`
 
@@ -550,21 +580,46 @@ ORDER BY
 
 const SelectCallRatesByOperation = `
 SELECT
-    toStartOfInterval(start_time, toIntervalSecond(?)) AS ts,
+    point.1 AS ts,
     service_name,
     name,
-    count(*) / ? AS val
+    point.2 AS val
 FROM
-    spans
-WHERE
-    start_time >= ?
-    AND start_time < ?
-    AND service_name IN (?)
-    AND kind IN (?)
-GROUP BY
-    ts,
-    service_name,
-    name
+    (
+        SELECT
+            service_name,
+            name,
+            groupArray((ts, val)) AS points
+        FROM
+            (
+                SELECT
+                    toStartOfInterval(start_time, toIntervalSecond(?)) AS ts,
+                    service_name,
+                    name,
+                    count(*) / ? AS val,
+                    count() AS span_count
+                FROM
+                    spans
+                WHERE
+                    start_time >= ?
+                    AND start_time < ?
+                    AND service_name IN (?)
+                    AND kind IN (?)
+                GROUP BY
+                    ts,
+                    service_name,
+                    name
+            )
+        GROUP BY
+            service_name,
+            name
+        ORDER BY
+            sum(span_count) DESC,
+            service_name,
+            name
+        LIMIT
+            100
+    ) ARRAY JOIN points AS point
 ORDER BY
     ts`
 
@@ -588,21 +643,46 @@ ORDER BY
 
 const SelectErrorRatesByOperation = `
 SELECT
-    toStartOfInterval(start_time, toIntervalSecond(?)) AS ts,
+    point.1 AS ts,
     service_name,
     name,
-    countIf(status_code = 'Error') / count(*) AS val
+    point.2 AS val
 FROM
-    spans
-WHERE
-    start_time >= ?
-    AND start_time < ?
-    AND service_name IN (?)
-    AND kind IN (?)
-GROUP BY
-    ts,
-    service_name,
-    name
+    (
+        SELECT
+            service_name,
+            name,
+            groupArray((ts, val)) AS points
+        FROM
+            (
+                SELECT
+                    toStartOfInterval(start_time, toIntervalSecond(?)) AS ts,
+                    service_name,
+                    name,
+                    countIf(status_code = 'Error') / count(*) AS val,
+                    count() AS span_count
+                FROM
+                    spans
+                WHERE
+                    start_time >= ?
+                    AND start_time < ?
+                    AND service_name IN (?)
+                    AND kind IN (?)
+                GROUP BY
+                    ts,
+                    service_name,
+                    name
+            )
+        GROUP BY
+            service_name,
+            name
+        ORDER BY
+            sum(span_count) DESC,
+            service_name,
+            name
+        LIMIT
+            100
+    ) ARRAY JOIN points AS point
 ORDER BY
     ts`
 
