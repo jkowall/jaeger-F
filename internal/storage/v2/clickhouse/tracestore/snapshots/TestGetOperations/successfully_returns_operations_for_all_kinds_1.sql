@@ -6,3 +6,5 @@ FROM
 WHERE
     service_name = ?
 GROUP BY name, span_kind
+ORDER BY name, span_kind
+LIMIT ?

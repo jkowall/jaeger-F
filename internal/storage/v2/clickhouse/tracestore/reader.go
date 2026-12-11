@@ -116,13 +116,21 @@ func (r *Reader) GetTraces(
 	}
 }
 
+// maxListedNames bounds the services and operations that GetServices and GetOperations return.
+// Each statement carries it as its LIMIT, and the reader stops scanning at it as well, so the
+// memory a listing holds does not grow with the number of names ingested spans have created.
+const maxListedNames = 10_000
+
 func (r *Reader) GetServices(ctx context.Context) ([]string, error) {
-	rows, err := r.conn.Query(ctx, sql.SelectServices)
+	rows, err := r.conn.Query(ctx, sql.SelectServices, maxListedNames)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query services: %w", err)
 	}
 	var services []string
 	err = readRows(rows, "service", func(rows driver.Rows) error {
+		if len(services) >= maxListedNames {
+			return errStopReading
+		}
 		var service dbmodel.Service
 		if err := rows.ScanStruct(&service); err != nil {
 			return fmt.Errorf("failed to scan row: %w", err)
@@ -130,7 +138,7 @@ func (r *Reader) GetServices(ctx context.Context) ([]string, error) {
 		services = append(services, service.Name)
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errStopReading) {
 		return nil, err
 	}
 	return services, nil
@@ -143,15 +151,18 @@ func (r *Reader) GetOperations(
 	var rows driver.Rows
 	var err error
 	if query.SpanKind == "" {
-		rows, err = r.conn.Query(ctx, sql.SelectOperationsAllKinds, query.ServiceName)
+		rows, err = r.conn.Query(ctx, sql.SelectOperationsAllKinds, query.ServiceName, maxListedNames)
 	} else {
-		rows, err = r.conn.Query(ctx, sql.SelectOperationsByKind, query.ServiceName, query.SpanKind)
+		rows, err = r.conn.Query(ctx, sql.SelectOperationsByKind, query.ServiceName, query.SpanKind, maxListedNames)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to query operations: %w", err)
 	}
 	var operations []tracestore.Operation
 	err = readRows(rows, "operation", func(rows driver.Rows) error {
+		if len(operations) >= maxListedNames {
+			return errStopReading
+		}
 		var operation dbmodel.Operation
 		if err := rows.ScanStruct(&operation); err != nil {
 			return fmt.Errorf("failed to scan row: %w", err)
@@ -162,7 +173,7 @@ func (r *Reader) GetOperations(
 		})
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, errStopReading) {
 		return nil, err
 	}
 	return operations, nil
