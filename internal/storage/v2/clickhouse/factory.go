@@ -31,6 +31,10 @@ import (
 // localTableSuffix is the suffix of the name of a storage table under the distributed layout.
 const localTableSuffix = "_local"
 
+// maxExecutionTimeSeconds is the ClickHouse max_execution_time of every statement on the
+// connection, after which the server cancels it.
+const maxExecutionTimeSeconds = 60
+
 var (
 	_ io.Closer                  = (*Factory)(nil)
 	_ depstore.Factory           = (*Factory)(nil)
@@ -241,6 +245,11 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 			Database: f.config.Database,
 		},
 		DialTimeout: f.config.DialTimeout,
+		// ClickHouse runs a statement with no time limit by default, so a search that still
+		// reads a large window would hold the server until the caller disconnects.
+		Settings: clickhouse.Settings{
+			"max_execution_time": maxExecutionTimeSeconds,
+		},
 	}
 	basicAuth := f.config.Auth.Basic.Get()
 	if basicAuth != nil {

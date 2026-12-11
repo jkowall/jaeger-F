@@ -727,7 +727,11 @@ func TestCreateTraceReader_HoistedColumns(t *testing.T) {
 
 	attributes := pcommon.NewMap()
 	attributes.PutInt("gen_ai.usage.input_tokens", 7)
-	for _, err := range reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{Attributes: attributes}) {
+	for _, err := range reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
+		Attributes:   attributes,
+		StartTimeMin: time.Now().Add(-time.Hour),
+		StartTimeMax: time.Now(),
+	}) {
 		require.NoError(t, err)
 	}
 
