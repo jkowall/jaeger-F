@@ -5,13 +5,13 @@ services:
   clickhouse:
     image: clickhouse/clickhouse-server:26.3.77@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf
     container_name: clickhouse
+    # The password comes from the environment of `docker compose up` and is never committed. Without
+    # one, the image lets the default user connect only from inside the container. No port is
+    # published on the host: clients reach the server on the compose network, by its container IP.
     environment:
       - CLICKHOUSE_USER=default
-      - CLICKHOUSE_PASSWORD=password
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD}
       - CLICKHOUSE_DB=jaeger
-    ports:
-      - "8123:8123"
-      - "9000:9000"
     volumes:
       - ./keeper.yaml:/etc/clickhouse-server/config.d/keeper.yaml:ro
     healthcheck:

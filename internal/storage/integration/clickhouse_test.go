@@ -10,6 +10,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/basicauthextension"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/config/configopaque"
 	"go.opentelemetry.io/collector/config/configoptional"
 
 	"github.com/jaegertracing/jaeger/internal/storage/integration/capabilities"
@@ -25,7 +26,7 @@ type ClickHouseStorageIntegration struct {
 
 func (s *ClickHouseStorageIntegration) initialize(t *testing.T, database string, attributeLayout string, hoistedAttributes []ch.HoistedAttribute) {
 	cfg := ch.DefaultConfiguration()
-	cfg.Addresses = []string{"127.0.0.1:9000"}
+	cfg.Addresses = []string{ClickHouseAddress()}
 	cfg.Database = database
 	cfg.AttributeLayout = attributeLayout
 	cfg.HoistedAttributes = hoistedAttributes
@@ -43,8 +44,8 @@ func (s *ClickHouseStorageIntegration) initialize(t *testing.T, database string,
 	}
 	cfg.Auth = ch.Authentication{
 		Basic: configoptional.Some(basicauthextension.ClientAuthSettings{
-			Username: "default",
-			Password: "password",
+			Username: ClickHouseUsername,
+			Password: configopaque.String(ClickHousePassword()),
 		}),
 	}
 	f, err := ch.NewFactory(context.Background(), cfg, telemetry.NoopSettings())
