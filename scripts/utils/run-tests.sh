@@ -21,6 +21,7 @@ TEST_FILES=(
     "$REPO_ROOT/examples/otel-demo/opensearch-expand-volume.test.sh"
     "$REPO_ROOT/examples/otel-demo/opensearch-recovery.test.sh"
     "$REPO_ROOT/internal/storage/v1/cassandra/schema/create.test.sh"
+    "$REPO_ROOT/internal/storage/v1/cassandra/schema/docker.test.sh"
 )
 
 run_test_file() {
