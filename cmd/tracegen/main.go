@@ -8,6 +8,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/go-logr/zapr"
@@ -129,19 +131,44 @@ func createOtelExporter(exporterType string) (sdktrace.SpanExporter, error) {
 	case "jaeger":
 		return nil, errors.New("jaeger exporter is no longer supported, please use otlp")
 	case "otlp", "otlp-http":
-		client := otlptracehttp.NewClient(
-			otlptracehttp.WithInsecure(),
-		)
-		exporter, err = otlptrace.New(context.Background(), client)
+		var opts []otlptracehttp.Option
+		if !otlpTransportConfigured() {
+			opts = append(opts, otlptracehttp.WithInsecure())
+		}
+		exporter, err = otlptrace.New(context.Background(), otlptracehttp.NewClient(opts...))
 	case "otlp-grpc":
-		client := otlptracegrpc.NewClient(
-			otlptracegrpc.WithInsecure(),
-		)
-		exporter, err = otlptrace.New(context.Background(), client)
+		var opts []otlptracegrpc.Option
+		if !otlpTransportConfigured() {
+			opts = append(opts, otlptracegrpc.WithInsecure())
+		}
+		exporter, err = otlptrace.New(context.Background(), otlptracegrpc.NewClient(opts...))
 	case "stdout":
 		exporter, err = stdouttrace.New()
 	default:
 		return nil, fmt.Errorf("unrecognized exporter type %s", exporterType)
 	}
 	return exporter, err
+}
+
+// otlpTransportConfigured reports whether the operator set any of the standard
+// OTLP variables that decide the collector address or transport security.
+// Client options override those variables, so insecure mode may only be
+// supplied as the default for the built-in localhost endpoint; otherwise an
+// https endpoint or an insecure=false setting would be silently downgraded.
+func otlpTransportConfigured() bool {
+	for _, key := range []string{
+		"OTEL_EXPORTER_OTLP_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_INSECURE",
+		"OTEL_EXPORTER_OTLP_TRACES_INSECURE",
+		"OTEL_EXPORTER_OTLP_CERTIFICATE",
+		"OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE",
+		"OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE",
+		"OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE",
+	} {
+		if strings.TrimSpace(os.Getenv(key)) != "" {
+			return true
+		}
+	}
+	return false
 }
