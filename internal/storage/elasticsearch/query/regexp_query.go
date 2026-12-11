@@ -6,11 +6,13 @@ package query
 // RegexpQuery matches a field against a regular expression. It renders to
 // {"regexp": {field: {"value": pattern}}}, matching what the storage layer
 // previously produced. When flags are specified, it renders to
-// {"regexp": {field: {"value": pattern, "flags": flags}}}.
+// {"regexp": {field: {"value": pattern, "flags": flags}}}, and a determinize
+// budget adds "max_determinized_states" beside them.
 type RegexpQuery struct {
-	field string
-	value string
-	flags string
+	field                 string
+	value                 string
+	flags                 string
+	maxDeterminizedStates int
 }
 
 // NewRegexpQuery creates a RegexpQuery on the given field and pattern.
@@ -27,10 +29,22 @@ func (q *RegexpQuery) Flags(flags string) *RegexpQuery {
 	return q
 }
 
+// MaxDeterminizedStates caps the work the cluster may spend compiling the pattern
+// into an automaton; a pattern that needs more fails the search instead of being
+// compiled. Leaving it unset lets the cluster apply its own default, which is
+// Lucene's limit of 10000.
+func (q *RegexpQuery) MaxDeterminizedStates(n int) *RegexpQuery {
+	q.maxDeterminizedStates = n
+	return q
+}
+
 func (q *RegexpQuery) Source() (any, error) {
 	inner := map[string]any{"value": q.value}
 	if q.flags != "" {
 		inner["flags"] = q.flags
+	}
+	if q.maxDeterminizedStates > 0 {
+		inner["max_determinized_states"] = q.maxDeterminizedStates
 	}
 	return map[string]any{
 		"regexp": map[string]any{

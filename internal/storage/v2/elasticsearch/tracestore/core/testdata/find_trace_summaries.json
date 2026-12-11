@@ -23,6 +23,7 @@
                         "regexp": {
                           "tag.error": {
                             "flags": "NONE",
+                            "max_determinized_states": 100,
                             "value": "true"
                           }
                         }
@@ -35,6 +36,7 @@
                         "regexp": {
                           "process.tag.error": {
                             "flags": "NONE",
+                            "max_determinized_states": 100,
                             "value": "true"
                           }
                         }
@@ -58,6 +60,7 @@
                               "regexp": {
                                 "tags.value": {
                                   "flags": "NONE",
+                                  "max_determinized_states": 100,
                                   "value": "true"
                                 }
                               }
@@ -84,6 +87,7 @@
                               "regexp": {
                                 "process.tags.value": {
                                   "flags": "NONE",
+                                  "max_determinized_states": 100,
                                   "value": "true"
                                 }
                               }
@@ -110,6 +114,7 @@
                               "regexp": {
                                 "logs.fields.value": {
                                   "flags": "NONE",
+                                  "max_determinized_states": 100,
                                   "value": "true"
                                 }
                               }
@@ -183,6 +188,7 @@
                             "regexp": {
                               "tag.error": {
                                 "flags": "NONE",
+                                "max_determinized_states": 100,
                                 "value": "true"
                               }
                             }
@@ -195,6 +201,7 @@
                             "regexp": {
                               "process.tag.error": {
                                 "flags": "NONE",
+                                "max_determinized_states": 100,
                                 "value": "true"
                               }
                             }
@@ -218,6 +225,7 @@
                                   "regexp": {
                                     "tags.value": {
                                       "flags": "NONE",
+                                      "max_determinized_states": 100,
                                       "value": "true"
                                     }
                                   }
@@ -244,6 +252,7 @@
                                   "regexp": {
                                     "process.tags.value": {
                                       "flags": "NONE",
+                                      "max_determinized_states": 100,
                                       "value": "true"
                                     }
                                   }
@@ -270,6 +279,7 @@
                                   "regexp": {
                                     "logs.fields.value": {
                                       "flags": "NONE",
+                                      "max_determinized_states": 100,
                                       "value": "true"
                                     }
                                   }

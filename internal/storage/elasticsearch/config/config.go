@@ -192,7 +192,8 @@ type Configuration struct {
 	// verb, so this setting has no effect since v2.20.0. It is now
 	// rejected by config validation and will be removed in a future release.
 	SendGetBodyAs configoptional.Optional[string] `mapstructure:"send_get_body_as"`
-	// QueryTimeout contains the timeout used for queries. A timeout of zero means no timeout.
+	// QueryTimeout bounds each request to the cluster, writes included. The Elasticsearch and
+	// OpenSearch backends default it to 15s; a timeout of zero means no timeout.
 	QueryTimeout time.Duration `mapstructure:"query_timeout"`
 	// HTTPCompression can be set to false to disable gzip compression for requests to ElasticSearch
 	HTTPCompression bool `mapstructure:"http_compression"`
