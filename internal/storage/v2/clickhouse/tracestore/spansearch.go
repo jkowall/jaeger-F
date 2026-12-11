@@ -135,6 +135,9 @@ func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryPar
 		return none, err
 	}
 	query.OrderBy = order
+	if err := r.config.SearchWindowLimits.CheckSpanSearch(query); err != nil {
+		return none, err
+	}
 	fingerprint, err := query.Fingerprint()
 	if err != nil {
 		return none, err

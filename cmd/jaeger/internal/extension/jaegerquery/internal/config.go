@@ -66,6 +66,12 @@ type QueryOptions struct {
 	// MaxTraceSize is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.
 	// If a trace has more spans than this limit, it will be truncated and a warning will be added.
 	MaxTraceSize int `mapstructure:"max_trace_size" valid:"optional"`
+	// MaxSearchWindow is the longest start-time window a trace or span search may cover.
+	// A value of 0 (default) means 24h.
+	MaxSearchWindow time.Duration `mapstructure:"max_search_window" valid:"optional"`
+	// MaxDurationSortWindow is the longest start-time window a span search may cover when its
+	// first sort term is the span duration. A value of 0 (default) means 1h.
+	MaxDurationSortWindow time.Duration `mapstructure:"max_duration_sort_window" valid:"optional"`
 	// EnableTracing determines whether traces will be emitted by jaeger-query.
 	EnableTracing bool `mapstructure:"enable_tracing"`
 	// HTTP holds the HTTP configuration that the query service uses to serve requests.

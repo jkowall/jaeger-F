@@ -1172,7 +1172,8 @@ func TestFindSpansGRPCOrdering(t *testing.T) {
 		t.Run(strconv.FormatBool(supported), func(t *testing.T) {
 			tsc := newTestServerClientWithCapabilities(t, tracestore.SearchCapabilities{SpanSearch: true, SpanSorting: supported})
 			order := []tracestore.SpanSortOrder{tracestore.OrderBySpanField("duration", tracestore.SortDescending)}
-			start, end := time.Now().Add(-time.Hour).UTC(), time.Now().UTC()
+			end := time.Now().UTC()
+			start := end.Add(-time.Hour)
 			if supported {
 				tsc.reader.On("FindSpans", matchContext, tracestore.SpanQueryParams{StartTimeMin: start, StartTimeMax: end, OrderBy: order, Pagination: tracestore.Pagination{PageSize: querysvc.DefaultPageSize}}).Return(iter.Seq2[tracestore.PageChunk[ptrace.Traces], error](func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
 					yield(tracestore.PageChunk[ptrace.Traces]{Results: makeTestTrace()}, nil)
