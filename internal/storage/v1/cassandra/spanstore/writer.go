@@ -34,8 +34,7 @@ const (
 
 	serviceOperationIndex = `
 		INSERT
-		INTO
-		service_operation_index(service_name, operation_name, start_time, trace_id)
+		INTO service_operation_index(service_name, operation_name, start_time, trace_id)
 		VALUES (?, ?, ?, ?)`
 
 	tagIndex = `
@@ -214,11 +213,7 @@ func (s *SpanWriter) indexByTags(ds *dbmodel.Span) error {
 		if s.shouldIndexTag(v) {
 			insertTagQuery := s.session.Query(tagIndex, ds.TraceID, ds.SpanID, v.ServiceName, ds.StartTime, v.TagKey, v.TagValue)
 			if err := s.writerMetrics.tagIndex.Exec(insertTagQuery, s.logger); err != nil {
-				withTagInfo := s.logger.
-					With(zap.String("tag_key", v.TagKey)).
-					With(zap.String("tag_value", v.TagValue)).
-					With(zap.String("service_name", v.ServiceName))
-				return s.logError(ds, err, "Failed to index tag", withTagInfo)
+				return s.logError(ds, err, "Failed to index tag", s.logger)
 			}
 		} else {
 			s.tagIndexSkipped.Inc(1)

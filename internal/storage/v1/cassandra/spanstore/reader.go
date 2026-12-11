@@ -479,7 +479,7 @@ func (s *SpanReader) executeQuery(span trace.Span, query cassandra.Query, tableM
 	tableMetrics.Emit(err, time.Since(start))
 	if err != nil {
 		logErrorToSpan(span, err)
-		s.logger.Error("Failed to exec query", zap.Error(err), zap.String("query", query.String()))
+		s.logger.Error("Failed to exec query", zap.Error(err), zap.String("table", tableMetrics.TableName()))
 		return nil, err
 	}
 	return retMe, nil
