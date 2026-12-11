@@ -82,7 +82,7 @@ func NewServer(
 	if err != nil {
 		return nil, err
 	}
-	registerGRPCHandlers(grpcServer, querySvc, telset)
+	registerGRPCHandlers(grpcServer, querySvc, options.GRPC.Auth.HasValue(), telset)
 	httpServer, err := createHTTPServer(ctx, querySvc, metricsQuerySvc, options, backendCaps, tm, telset)
 	if err != nil {
 		return nil, err
@@ -99,10 +99,14 @@ func NewServer(
 func registerGRPCHandlers(
 	server *grpc.Server,
 	querySvc *querysvc.QueryService,
+	allowArchive bool,
 	telset telemetry.Settings,
 ) {
 	reflection.Register(server)
-	handler := NewGRPCHandler(querySvc, GRPCHandlerOptions{Logger: telset.Logger})
+	handler := NewGRPCHandler(querySvc, GRPCHandlerOptions{
+		Logger:       telset.Logger,
+		AllowArchive: allowArchive,
+	})
 	healthServer := health.NewServer()
 
 	api_v2.RegisterQueryServiceServer(server, handler)
@@ -193,6 +197,7 @@ func initRouter(
 		HandlerOptions.Tracer(telset.TracerProvider),
 		HandlerOptions.MetricsQueryService(metricsQuerySvc),
 		HandlerOptions.BasePath(queryOpts.BasePath),
+		HandlerOptions.AllowArchive(queryOpts.HTTP.Auth.HasValue()),
 	}
 
 	apiHandler := NewAPIHandler(
