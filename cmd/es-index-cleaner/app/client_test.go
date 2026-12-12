@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,16 +33,16 @@ func TestNewESClientForwardsAuth(t *testing.T) {
 	}{
 		{
 			name: "basic auth both set sends Authorization",
-			configure: func(_ *testing.T, cfg *Config) {
+			configure: func(t *testing.T, cfg *Config) {
 				cfg.Username = "user"
-				cfg.Password = "pass"
+				cfg.PasswordFilePath = tokenFile(t, "pass\n")
 			},
 			wantAuth: "Basic " + base64.StdEncoding.EncodeToString([]byte("user:pass")),
 		},
 		{
 			name: "basic auth password only omits Authorization",
-			configure: func(_ *testing.T, cfg *Config) {
-				cfg.Password = "pass"
+			configure: func(t *testing.T, cfg *Config) {
+				cfg.PasswordFilePath = tokenFile(t, "pass")
 			},
 			wantAuth: "",
 		},
@@ -88,4 +89,26 @@ func TestNewESClientForwardsAuth(t *testing.T) {
 			assert.Equal(t, test.wantAuth, gotAuth)
 		})
 	}
+}
+
+func TestNewESClientRejectsURLCredentials(t *testing.T) {
+	var contacted bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		contacted = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	u, err := url.Parse(server.URL)
+	require.NoError(t, err)
+	u.User = url.UserPassword("user", "placeholder")
+	_, err = NewESClient(context.Background(), u.String(), &Config{}, zap.NewNop())
+	require.ErrorContains(t, err, "credentials in the server URL are not supported")
+	assert.NotContains(t, err.Error(), "placeholder")
+	assert.False(t, contacted)
+}
+
+func TestNewESClientRejectsUnparsableURL(t *testing.T) {
+	_, err := NewESClient(context.Background(), "http://host:port\x7f", &Config{}, zap.NewNop())
+	require.EqualError(t, err, "invalid server URL")
 }

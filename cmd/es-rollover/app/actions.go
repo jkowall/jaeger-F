@@ -5,7 +5,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/spf13/viper"
@@ -20,6 +22,9 @@ import (
 // version-dependent operations (template endpoint, ILM vs ISM) are resolved at
 // construction time instead of re-detecting per call.
 func newESClient(ctx context.Context, endpoint string, cfg *Config, logger *zap.Logger) (*esclient.Client, error) {
+	if err := rejectURLCredentials(endpoint); err != nil {
+		return nil, err
+	}
 	esCfg := &config.Configuration{
 		Servers:      []string{endpoint},
 		QueryTimeout: time.Duration(cfg.Timeout) * time.Second,
@@ -27,10 +32,10 @@ func newESClient(ctx context.Context, endpoint string, cfg *Config, logger *zap.
 	}
 	// Enable basic auth only when both are set, matching the prior behavior of
 	// omitting the Authorization header unless username and password are present.
-	if cfg.Username != "" && cfg.Password != "" {
+	if cfg.Username != "" && cfg.PasswordFilePath != "" {
 		esCfg.Authentication.BasicAuthentication = configoptional.Some(config.BasicAuthentication{
-			Username: cfg.Username,
-			Password: cfg.Password,
+			Username:         cfg.Username,
+			PasswordFilePath: cfg.PasswordFilePath,
 		})
 	}
 	if cfg.TokenFilePath != "" {
@@ -77,4 +82,19 @@ func ExecuteAction(ctx context.Context, opts ActionExecuteOptions, createAction 
 	}
 	action := createAction(esClient, cfg)
 	return action.Do(ctx)
+}
+
+// rejectURLCredentials refuses a server URL with embedded userinfo: the URL is a
+// command-line argument, so a password in it is visible to other local users,
+// and the transport would send it as basic auth. The URL is not echoed in the
+// error because it would leak the credential into logs.
+func rejectURLCredentials(endpoint string) error {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return errors.New("invalid server URL")
+	}
+	if u.User != nil {
+		return errors.New("credentials in the server URL are not supported; use --es.username with --es.password-file")
+	}
+	return nil
 }
