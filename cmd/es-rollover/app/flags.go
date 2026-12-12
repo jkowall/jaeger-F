@@ -20,9 +20,9 @@ const (
 	indexPrefix      = "index-prefix"
 	archive          = "archive"
 	username         = "es.username"
-	passwordFile     = "es.password-file" //nolint:gosec // G101: flag name, not a credential
-	tokenFile        = "es.token-file"    //nolint:gosec // G101: flag name, not a credential
-	apiKeyFile       = "es.api-key-file"  //nolint:gosec // G101: flag name, not a credential
+	passwordFile     = "es.password-file"
+	tokenFile        = "es.token-file"   //nolint:gosec // G101: flag name, not a credential
+	apiKeyFile       = "es.api-key-file" //nolint:gosec // G101: flag name, not a credential
 	useILM           = "es.use-ilm"
 	ilmPolicyName    = "es.ilm-policy-name"
 	timeout          = "timeout"
