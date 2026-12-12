@@ -6,6 +6,7 @@ package grpc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 
@@ -67,94 +68,167 @@ func startWriterServer(t *testing.T, testServer ptraceotlp.GRPCServer) *grpc.Cli
 }
 
 func TestTraceWriter_WriteTraces(t *testing.T) {
-	testutils.SetFeatureGate(t, permanentWriteErrorsGate, true)
 	resourceExhaustedWithRetryInfo, err := status.New(codes.ResourceExhausted, "try later").WithDetails(&errdetails.RetryInfo{})
 	require.NoError(t, err)
 
 	tests := []struct {
 		name              string
 		serverErr         error
-		expectedErr       string
+		expectedCode      codes.Code
 		expectedPermanent bool
 	}{
 		{
 			name: "no error",
 		},
 		{
-			name:              "internal error is permanent",
-			serverErr:         status.Error(codes.Internal, "grpc: failed to unmarshal the received message: string field contains invalid UTF-8"),
-			expectedErr:       "failed to export traces",
+			name:              "undecodable request is permanent",
+			serverErr:         status.Error(codes.Internal, grpcUnmarshalErrorPrefix+": test"),
+			expectedCode:      codes.Internal,
 			expectedPermanent: true,
+		},
+		{
+			name:         "other internal error is retryable",
+			serverErr:    status.Error(codes.Internal, "test"),
+			expectedCode: codes.Internal,
 		},
 		{
 			name:              "invalid argument is permanent",
-			serverErr:         status.Error(codes.InvalidArgument, "invalid request"),
-			expectedErr:       "failed to export traces",
+			serverErr:         status.Error(codes.InvalidArgument, "test"),
+			expectedCode:      codes.InvalidArgument,
 			expectedPermanent: true,
 		},
 		{
-			name:        "unknown server error is retryable",
-			serverErr:   assert.AnError,
-			expectedErr: "failed to export traces",
+			name:         "unknown server error is retryable",
+			serverErr:    assert.AnError,
+			expectedCode: codes.Unknown,
 		},
 		{
-			name:        "unavailable is retryable",
-			serverErr:   status.Error(codes.Unavailable, "try later"),
-			expectedErr: "failed to export traces",
+			name:         "unavailable is retryable",
+			serverErr:    status.Error(codes.Unavailable, "test"),
+			expectedCode: codes.Unavailable,
+		},
+		{
+			name:         "unauthenticated is retryable",
+			serverErr:    status.Error(codes.Unauthenticated, "test"),
+			expectedCode: codes.Unauthenticated,
+		},
+		{
+			name:         "unimplemented is retryable",
+			serverErr:    status.Error(codes.Unimplemented, "test"),
+			expectedCode: codes.Unimplemented,
 		},
 		{
 			name:              "resource exhausted without retry info is permanent",
-			serverErr:         status.Error(codes.ResourceExhausted, "overloaded"),
-			expectedErr:       "failed to export traces",
+			serverErr:         status.Error(codes.ResourceExhausted, "test"),
+			expectedCode:      codes.ResourceExhausted,
 			expectedPermanent: true,
 		},
 		{
-			name:        "resource exhausted with retry info is retryable",
-			serverErr:   resourceExhaustedWithRetryInfo.Err(),
-			expectedErr: "failed to export traces",
+			name:         "resource exhausted with retry info is retryable",
+			serverErr:    resourceExhaustedWithRetryInfo.Err(),
+			expectedCode: codes.ResourceExhausted,
 		},
 	}
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			server := &testWriterServer{err: test.serverErr}
-			conn := startWriterServer(t, server)
+	for _, gateEnabled := range []bool{true, false} {
+		for _, test := range tests {
+			t.Run(fmt.Sprintf("%s/gate=%t", test.name, gateEnabled), func(t *testing.T) {
+				testutils.SetFeatureGate(t, permanentWriteErrorsGate, gateEnabled)
+				conn := startWriterServer(t, &testWriterServer{err: test.serverErr})
 
-			writer := NewTraceWriter(conn)
-			err := writer.WriteTraces(context.Background(), ptrace.NewTraces())
-			if test.expectedErr == "" {
-				require.NoError(t, err)
-			} else {
-				require.ErrorContains(t, err, test.expectedErr)
-				assert.Equal(t, test.expectedPermanent, consumererror.IsPermanent(err))
-			}
-		})
+				err := NewTraceWriter(conn).WriteTraces(context.Background(), ptrace.NewTraces())
+				if test.serverErr == nil {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorContains(t, err, "failed to export traces")
+				assert.Equal(t, test.expectedCode, status.Code(err))
+				assert.Equal(t, test.expectedPermanent && gateEnabled, consumererror.IsPermanent(err))
+			})
+		}
 	}
 }
 
-func TestClassifyTraceWriterError_GenericErrorIsRetryable(t *testing.T) {
+func TestClassifyTraceWriterError_ErrorWithoutStatusIsRetryable(t *testing.T) {
+	testutils.SetFeatureGate(t, permanentWriteErrorsGate, true)
 	err := classifyTraceWriterError(assert.AnError)
 	require.ErrorContains(t, err, "failed to export traces")
 	assert.False(t, consumererror.IsPermanent(err))
 }
 
-func TestTraceWriter_PermanentWriteErrorsGateDisabled(t *testing.T) {
-	testutils.SetFeatureGate(t, permanentWriteErrorsGate, false)
-	conn := startWriterServer(t, &testWriterServer{err: status.Error(codes.InvalidArgument, "invalid request")})
+// A server built on Handler returns the backend error unchanged, so a backend error without a
+// gRPC status arrives as Unknown and one with a status keeps its code.
+func TestTraceWriter_BackendErrorThroughHandler(t *testing.T) {
+	testutils.SetFeatureGate(t, permanentWriteErrorsGate, true)
+	tests := []struct {
+		name              string
+		backendErr        error
+		expectedCode      codes.Code
+		expectedPermanent bool
+	}{
+		{
+			name:         "plain error is retryable",
+			backendErr:   errors.New("backend failure"),
+			expectedCode: codes.Unknown,
+		},
+		{
+			name:         "internal status is retryable",
+			backendErr:   status.Error(codes.Internal, "backend failure"),
+			expectedCode: codes.Internal,
+		},
+		{
+			name:         "wrapped unavailable status is retryable",
+			backendErr:   fmt.Errorf("write failed: %w", status.Error(codes.Unavailable, "backend failure")),
+			expectedCode: codes.Unavailable,
+		},
+		{
+			name:              "resource exhausted status without retry info is permanent",
+			backendErr:        status.Error(codes.ResourceExhausted, "backend failure"),
+			expectedCode:      codes.ResourceExhausted,
+			expectedPermanent: true,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			backend := tracestoremocks.NewWriter(t)
+			backend.On("WriteTraces", mock.Anything, mock.Anything).Return(test.backendErr).Once()
+			conn := startWriterServer(t, NewHandler(new(tracestoremocks.Reader), backend, nil))
 
-	err := NewTraceWriter(conn).WriteTraces(context.Background(), ptrace.NewTraces())
-	require.ErrorContains(t, err, "failed to export traces")
-	assert.Equal(t, codes.InvalidArgument, status.Code(err))
-	assert.False(t, consumererror.IsPermanent(err))
+			err := NewTraceWriter(conn).WriteTraces(context.Background(), ptrace.NewTraces())
+			require.ErrorContains(t, err, "backend failure")
+			assert.Equal(t, test.expectedCode, status.Code(err))
+			assert.Equal(t, test.expectedPermanent, consumererror.IsPermanent(err))
+		})
+	}
 }
 
-func TestTraceWriter_BackendErrorThroughHandlerIsRetryable(t *testing.T) {
-	testutils.SetFeatureGate(t, permanentWriteErrorsGate, true)
-	backend := tracestoremocks.NewWriter(t)
-	backend.On("WriteTraces", mock.Anything, mock.Anything).Return(errors.New("connection refused")).Once()
-	conn := startWriterServer(t, NewHandler(new(tracestoremocks.Reader), backend, nil))
+// rawCodec sends a []byte request as is, so the test can deliver a body the server cannot decode.
+type rawCodec struct{}
 
-	err := NewTraceWriter(conn).WriteTraces(context.Background(), ptrace.NewTraces())
-	require.ErrorContains(t, err, "connection refused")
-	assert.False(t, consumererror.IsPermanent(err))
+func (rawCodec) Marshal(v any) ([]byte, error) {
+	b, ok := v.([]byte)
+	if !ok {
+		return nil, fmt.Errorf("unexpected type %T", v)
+	}
+	return b, nil
+}
+
+func (rawCodec) Unmarshal([]byte, any) error { return nil }
+
+func (rawCodec) Name() string { return "raw" }
+
+// The status grpc-go returns for an undecodable request must be the one treated as permanent.
+func TestClassifyTraceWriterError_UndecodableRequestIsPermanent(t *testing.T) {
+	testutils.SetFeatureGate(t, permanentWriteErrorsGate, true)
+	conn := startWriterServer(t, &testWriterServer{})
+
+	err := conn.Invoke(
+		context.Background(),
+		"/opentelemetry.proto.collector.trace.v1.TraceService/Export",
+		[]byte{0xff},
+		new([]byte),
+		grpc.ForceCodec(rawCodec{}),
+	)
+	require.Equal(t, codes.Internal, status.Code(err))
+	assert.True(t, consumererror.IsPermanent(classifyTraceWriterError(err)))
 }

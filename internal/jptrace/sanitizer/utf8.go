@@ -132,19 +132,29 @@ func attributesNeedUTF8Sanitization(attributes pcommon.Map) bool {
 }
 
 func preserveInvalidString(attributes pcommon.Map, key, value string) {
-	newVal := attributes.PutEmptyBytes(unusedKey(attributes, key))
+	newVal := attributes.PutEmptyBytes(unusedKey(attributeKeys(attributes), key))
 	newVal.Append([]byte(value)...)
 }
 
-// unusedKey returns key, or key with the smallest numeric suffix that is not yet an attribute,
+// attributeKeys returns the set of keys in attributes. Key generators check candidates against it
+// rather than with attributes.Get, which scans the map, so many colliding keys stay linear.
+func attributeKeys(attributes pcommon.Map) map[string]struct{} {
+	keys := make(map[string]struct{}, attributes.Len())
+	for k := range attributes.All() {
+		keys[k] = struct{}{}
+	}
+	return keys
+}
+
+// unusedKey returns key, or key with the smallest numeric suffix that is not in keys,
 // so that the debugging copy of an invalid string never replaces an attribute the sender set.
-func unusedKey(attributes pcommon.Map, key string) string {
-	if _, exists := attributes.Get(key); !exists {
+func unusedKey(keys map[string]struct{}, key string) string {
+	if _, exists := keys[key]; !exists {
 		return key
 	}
 	for i := 1; ; i++ {
 		candidate := fmt.Sprintf("%s-%d", key, i)
-		if _, exists := attributes.Get(candidate); !exists {
+		if _, exists := keys[candidate]; !exists {
 			return candidate
 		}
 	}
@@ -162,12 +172,16 @@ func sanitizeAttributes(attributes pcommon.Map) {
 
 		if v.Type() == pcommon.ValueTypeStr && !utf8.ValidString(v.Str()) {
 			sanitized := []byte(v.Str())
-			newVal := attributes.PutEmptyBytes(k)
-			newVal.Append(sanitized...)
+			v.SetEmptyBytes().Append(sanitized...)
 		}
 		return true
 	})
 
+	if len(invalidKeys) == 0 {
+		return
+	}
+
+	keys := attributeKeys(attributes)
 	i := 1
 	for k, v := range invalidKeys {
 		sanitized := []byte(k + ":")
@@ -179,13 +193,17 @@ func sanitizeAttributes(attributes pcommon.Map) {
 		}
 
 		newKey := fmt.Sprintf("%s-%d", invalidTagKey, i)
-		for _, exists := attributes.Get(newKey); exists; _, exists = attributes.Get(newKey) {
+		for _, exists := keys[newKey]; exists; _, exists = keys[newKey] {
 			i++
 			newKey = fmt.Sprintf("%s-%d", invalidTagKey, i)
 		}
 		newVal := attributes.PutEmptyBytes(newKey)
 		newVal.Append(sanitized...)
+		keys[newKey] = struct{}{}
 		i++
-		attributes.Remove(k)
 	}
+	attributes.RemoveIf(func(k string, _ pcommon.Value) bool {
+		_, invalid := invalidKeys[k]
+		return invalid
+	})
 }

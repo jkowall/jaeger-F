@@ -579,3 +579,54 @@ func TestUTF8Sanitizer_InvalidKeyDoesNotOverwriteExistingGeneratedKey(t *testing
 	require.True(t, ok)
 	require.Equal(t, getBytesValueFromString(invalidUTF8()+":value"), value)
 }
+
+// denseCollisionAttributes returns attributes holding invalidTagKey-1..n and invalidSpanName,
+// invalidSpanName-1..n, followed by n keys that are not valid UTF-8.
+func denseCollisionAttributes(attributes pcommon.Map, n int) {
+	attributes.PutStr(invalidSpanName, "user")
+	for i := 1; i <= n; i++ {
+		attributes.PutStr(fmt.Sprintf("%s-%d", invalidTagKey, i), "user")
+		attributes.PutStr(fmt.Sprintf("%s-%d", invalidSpanName, i), "user")
+	}
+	for i := 0; i < n; i++ {
+		attributes.PutStr(fmt.Sprintf("%s%d", invalidUTF8(), i), "value")
+	}
+}
+
+func TestUTF8Sanitizer_DenseKeyCollisions(t *testing.T) {
+	const n = 100
+	traces := ptrace.NewTraces()
+	span := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetName(invalidUTF8())
+	denseCollisionAttributes(span.Attributes(), n)
+
+	attributes := NewUTF8Sanitizer()(traces).ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes()
+
+	require.Equal(t, 2+3*n, attributes.Len())
+	for i := 1; i <= n; i++ {
+		value, ok := attributes.Get(fmt.Sprintf("%s-%d", invalidTagKey, i))
+		require.True(t, ok)
+		require.Equal(t, pcommon.NewValueStr("user"), value)
+		value, ok = attributes.Get(fmt.Sprintf("%s-%d", invalidTagKey, n+i))
+		require.True(t, ok)
+		require.Equal(t, pcommon.ValueTypeBytes, value.Type())
+	}
+	value, ok := attributes.Get(fmt.Sprintf("%s-%d", invalidSpanName, n+1))
+	require.True(t, ok)
+	require.Equal(t, getBytesValueFromString(invalidUTF8()), value)
+}
+
+func BenchmarkUTF8Sanitizer_DenseKeyCollisions(b *testing.B) {
+	const n = 2000
+	traces := ptrace.NewTraces()
+	span := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetName(invalidUTF8())
+	denseCollisionAttributes(span.Attributes(), n)
+	traces.MarkReadOnly()
+
+	sanitize := NewUTF8Sanitizer()
+	b.ResetTimer()
+	for b.Loop() {
+		sanitize(traces)
+	}
+}

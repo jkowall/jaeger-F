@@ -6,6 +6,7 @@ package grpc
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"go.opentelemetry.io/collector/consumer/consumererror"
 	"go.opentelemetry.io/collector/featuregate"
@@ -25,7 +26,7 @@ var permanentWriteErrorsGate = featuregate.GlobalRegistry().MustRegister(
 	"jaeger.storage.grpc.permanentWriteErrors",
 	featuregate.StageBeta,
 	featuregate.WithRegisterFromVersion("v2.24.0"),
-	featuregate.WithRegisterDescription("Marks remote-storage trace export errors with non-retryable gRPC status codes as permanent, so the exporter drops the batch instead of retrying it."),
+	featuregate.WithRegisterDescription("Marks remote-storage trace export errors that reject the request itself (invalid argument, undecodable or oversized request) as permanent, so the exporter drops the batch instead of retrying it."),
 	featuregate.WithRegisterReferenceURL("https://github.com/jaegertracing/jaeger/pull/10450"),
 )
 
@@ -53,36 +54,45 @@ func (tw *TraceWriter) WriteTraces(ctx context.Context, td ptrace.Traces) error 
 }
 
 func classifyTraceWriterError(err error) error {
-	err = fmt.Errorf("failed to export traces: %w", err)
+	wrapped := fmt.Errorf("failed to export traces: %w", err)
 	if !permanentWriteErrorsGate.IsEnabled() {
-		return err
+		return wrapped
 	}
-	grpcStatus, ok := status.FromError(err)
-	if !ok || isRetryableGRPCStatus(grpcStatus) {
-		return err
+	if grpcStatus, ok := status.FromError(err); ok && isPermanentGRPCStatus(grpcStatus) {
+		return consumererror.NewPermanent(wrapped)
 	}
-	return consumererror.NewPermanent(err)
+	return wrapped
 }
 
-func isRetryableGRPCStatus(grpcStatus *status.Status) bool {
+// grpcUnmarshalErrorPrefix starts the message of the Internal status that a grpc-go server
+// returns when it cannot decode the request (google.golang.org/grpc rpc_util.go, recv).
+const grpcUnmarshalErrorPrefix = "grpc: failed to unmarshal the received message"
+
+// isPermanentGRPCStatus reports whether the server rejected this particular request in a way
+// that resending the same payload cannot fix. Everything else stays retryable, because a
+// permanent error drops the batch and only a payload-specific rejection benefits from that:
+//   - InvalidArgument: the request content was rejected (permanent in the OTLP exporter too).
+//   - Internal: only the grpc-go request decoding failure. A backend or proxy can return Internal
+//     for transient faults, so unlike the OTLP exporter other Internal errors are retried.
+//   - ResourceExhausted without RetryInfo: as in the OTLP exporter. grpc-go uses it for a message
+//     over the size limit; a server that is only overloaded signals recovery with RetryInfo.
+//
+// Codes that fail every request equally (e.g. Unauthenticated, PermissionDenied, Unimplemented)
+// and Unknown, which Handler returns for backend errors without a gRPC status, stay retryable,
+// so data queued while the cause is being fixed is not dropped.
+func isPermanentGRPCStatus(grpcStatus *status.Status) bool {
 	switch grpcStatus.Code() {
-	// Unknown is what a remote storage server built on Handler returns for every backend error,
-	// including transient ones such as a lost database connection.
-	case codes.Unknown,
-		codes.Canceled,
-		codes.DeadlineExceeded,
-		codes.Aborted,
-		codes.OutOfRange,
-		codes.Unavailable,
-		codes.DataLoss:
+	case codes.InvalidArgument:
 		return true
+	case codes.Internal:
+		return strings.HasPrefix(grpcStatus.Message(), grpcUnmarshalErrorPrefix)
 	case codes.ResourceExhausted:
 		for _, detail := range grpcStatus.Details() {
 			if _, ok := detail.(*errdetails.RetryInfo); ok {
-				return true
+				return false
 			}
 		}
-		return false
+		return true
 	default:
 		return false
 	}
