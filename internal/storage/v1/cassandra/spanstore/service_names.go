@@ -18,8 +18,9 @@ import (
 
 const (
 	insertServiceName = `INSERT INTO service_names(service_name) VALUES (?)`
-	queryServiceNames = `SELECT service_name FROM service_names`
 )
+
+var queryServiceNames = fmt.Sprintf(`SELECT service_name FROM service_names LIMIT %d`, maxServiceNames)
 
 // ServiceNamesStorage stores known service names.
 type ServiceNamesStorage struct {

@@ -47,16 +47,16 @@ type tableMeta struct {
 
 func (t *tableMeta) materialize() {
 	t.insertStmt = fmt.Sprintf(t.insertStmt, t.tableName)
-	t.queryByKindStmt = fmt.Sprintf(t.queryByKindStmt, t.tableName)
-	t.queryStmt = fmt.Sprintf(t.queryStmt, t.tableName)
+	t.queryByKindStmt = fmt.Sprintf(t.queryByKindStmt, t.tableName, maxOperationsPerService)
+	t.queryStmt = fmt.Sprintf(t.queryStmt, t.tableName, maxOperationsPerService)
 }
 
 var schemas = map[schemaVersion]tableMeta{
 	previousVersion: {
 		tableName:       "operation_names",
 		insertStmt:      "INSERT INTO %s(service_name, operation_name) VALUES (?, ?)",
-		queryByKindStmt: "SELECT operation_name FROM %s WHERE service_name = ?",
-		queryStmt:       "SELECT operation_name FROM %s WHERE service_name = ?",
+		queryByKindStmt: "SELECT operation_name FROM %s WHERE service_name = ? LIMIT %d",
+		queryStmt:       "SELECT operation_name FROM %s WHERE service_name = ? LIMIT %d",
 		getOperations:   getOperationsV1,
 		createWriteQuery: func(query cassandra.Query, service, _ /* kind*/, opName string) cassandra.Query {
 			return query.Bind(service, opName)
@@ -65,8 +65,8 @@ var schemas = map[schemaVersion]tableMeta{
 	latestVersion: {
 		tableName:       "operation_names_v2",
 		insertStmt:      "INSERT INTO %s(service_name, span_kind, operation_name) VALUES (?, ?, ?)",
-		queryByKindStmt: "SELECT span_kind, operation_name FROM %s WHERE service_name = ? AND span_kind = ?",
-		queryStmt:       "SELECT span_kind, operation_name FROM %s WHERE service_name = ?",
+		queryByKindStmt: "SELECT span_kind, operation_name FROM %s WHERE service_name = ? AND span_kind = ? LIMIT %d",
+		queryStmt:       "SELECT span_kind, operation_name FROM %s WHERE service_name = ? LIMIT %d",
 		getOperations:   getOperationsV2,
 		createWriteQuery: func(query cassandra.Query, service, kind, opName string) cassandra.Query {
 			return query.Bind(service, kind, opName)
