@@ -179,3 +179,24 @@ func TestExecute(t *testing.T) {
 	assert.Contains(t, requestPath, "1970-01-01", "expected daily span index in path")
 	assert.NotContains(t, requestPath, "1970-01-01-00", "got hourly service index in path, should use span index")
 }
+
+func TestBuildBoolQuerySpanKindField(t *testing.T) {
+	spanKindQuery := func(t *testing.T, replacement string) any {
+		indicesCfg := testIndicesConfig
+		indicesCfg.Spans.Tags = config.TagsAsFields{DotReplacement: replacement}
+		qb := NewQueryBuilder(nil, config.Configuration{Indices: indicesCfg}, testSpanRotation())
+		src, err := qb.BuildBoolQuery(metricstore.BaseQueryParameters{SpanKinds: []string{"SPAN_KIND_SERVER"}}, commonTimeRange).Source()
+		require.NoError(t, err)
+		return src.(map[string]any)["bool"].(map[string]any)["filter"].([]any)[1]
+	}
+
+	assert.Equal(t, map[string]any{"terms": map[string]any{"tag.span@kind": []any{"server"}}}, spanKindQuery(t, "@"))
+	assert.Equal(t, map[string]any{"terms": map[string]any{`tag.spank\kind`: []any{"server"}}}, spanKindQuery(t, "k"))
+	assert.Equal(t, map[string]any{"nested": map[string]any{
+		"path": "tags",
+		"query": map[string]any{"bool": map[string]any{"must": []any{
+			map[string]any{"term": map[string]any{"tags.key": "span.kind"}},
+			map[string]any{"terms": map[string]any{"tags.value": []any{"server"}}},
+		}}},
+	}}, spanKindQuery(t, ""))
+}

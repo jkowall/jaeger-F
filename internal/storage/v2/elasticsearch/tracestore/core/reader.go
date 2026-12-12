@@ -605,14 +605,14 @@ func (*SpanReader) buildOperationNameQuery(operationName string) esquery.Query {
 }
 
 func (s *SpanReader) buildTagQuery(k string, v string) esquery.Query {
-	objectTagListLen := len(objectTagFieldList)
-	queries := make([]esquery.Query, len(nestedTagFieldList)+objectTagListLen)
-	kd := s.dotReplacer.ReplaceDot(k)
-	for i := range objectTagFieldList {
-		queries[i] = s.buildObjectQuery(objectTagFieldList[i], kd, v)
+	queries := make([]esquery.Query, 0, len(nestedTagFieldList)+len(objectTagFieldList))
+	if kd, ok := s.dotReplacer.ReplaceDot(k); ok {
+		for _, field := range objectTagFieldList {
+			queries = append(queries, s.buildObjectQuery(field, kd, v))
+		}
 	}
-	for i := range nestedTagFieldList {
-		queries[i+objectTagListLen] = s.buildNestedQuery(nestedTagFieldList[i], k, v)
+	for _, field := range nestedTagFieldList {
+		queries = append(queries, s.buildNestedQuery(field, k, v))
 	}
 
 	// but configuration can change over time
