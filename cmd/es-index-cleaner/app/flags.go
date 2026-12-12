@@ -22,9 +22,9 @@ const (
 	timeout            = "timeout"
 	indexDateSeparator = "index-date-separator"
 	username           = "es.username"
-	password           = "es.password"
-	tokenFile          = "es.token-file"   //nolint:gosec // G101: flag name, not a credential
-	apiKeyFile         = "es.api-key-file" //nolint:gosec // G101: flag name, not a credential
+	passwordFile       = "es.password-file" //nolint:gosec // G101: flag name, not a credential
+	tokenFile          = "es.token-file"    //nolint:gosec // G101: flag name, not a credential
+	apiKeyFile         = "es.api-key-file"  //nolint:gosec // G101: flag name, not a credential
 )
 
 var tlsFlagsCfg = tlscfg.ClientFlagsConfig{Prefix: "es"}
@@ -37,7 +37,7 @@ type Config struct {
 	MasterNodeTimeoutSeconds int
 	IndexDateSeparator       string
 	Username                 string
-	Password                 string
+	PasswordFilePath         string
 	TokenFilePath            string
 	APIKeyFilePath           string
 	TLSEnabled               bool
@@ -52,7 +52,7 @@ func (*Config) AddFlags(flags *flag.FlagSet) {
 	flags.Int(timeout, 120, "Number of seconds to wait for master node response")
 	flags.String(indexDateSeparator, "-", "Index date separator")
 	flags.String(username, "", "The username required by storage")
-	flags.String(password, "", "The password required by storage")
+	flags.String(passwordFile, "", "Path to a file containing the password required by storage")
 	flags.String(tokenFile, "", "Path to a file containing bearer token")
 	flags.String(apiKeyFile, "", "Path to a file containing API key")
 	tlsFlagsCfg.AddFlags(flags)
@@ -71,7 +71,7 @@ func (c *Config) InitFromViper(v *viper.Viper) error {
 	c.MasterNodeTimeoutSeconds = v.GetInt(timeout)
 	c.IndexDateSeparator = v.GetString(indexDateSeparator)
 	c.Username = v.GetString(username)
-	c.Password = v.GetString(password)
+	c.PasswordFilePath = v.GetString(passwordFile)
 	c.TokenFilePath = v.GetString(tokenFile)
 	c.APIKeyFilePath = v.GetString(apiKeyFile)
 	tlsCfg, err := tlsFlagsCfg.InitFromViper(v)
@@ -79,14 +79,14 @@ func (c *Config) InitFromViper(v *viper.Viper) error {
 		return err
 	}
 	c.TLSConfig = tlsCfg
-	return validateAuthFlags(c.Username, c.Password, c.TokenFilePath, c.APIKeyFilePath)
+	return validateAuthFlags(c.Username, c.PasswordFilePath, c.TokenFilePath, c.APIKeyFilePath)
 }
 
 // validateAuthFlags rejects configuring more than one authentication method.
 // The shared auth stack adds an Authorization header per configured method, so
 // more than one would emit multiple Authorization headers, which ES/OS reject.
-func validateAuthFlags(username, password, tokenFilePath, apiKeyFilePath string) error {
-	basicAuth := username != "" && password != ""
+func validateAuthFlags(username, passwordFilePath, tokenFilePath, apiKeyFilePath string) error {
+	basicAuth := username != "" && passwordFilePath != ""
 	authMethods := 0
 	for _, set := range []bool{basicAuth, tokenFilePath != "", apiKeyFilePath != ""} {
 		if set {
@@ -94,7 +94,7 @@ func validateAuthFlags(username, password, tokenFilePath, apiKeyFilePath string)
 		}
 	}
 	if authMethods > 1 {
-		return errors.New("only one of basic auth (--es.username/--es.password), --es.token-file, or --es.api-key-file may be configured")
+		return errors.New("only one of basic auth (--es.username/--es.password-file), --es.token-file, or --es.api-key-file may be configured")
 	}
 	return nil
 }
