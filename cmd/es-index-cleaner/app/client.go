@@ -25,11 +25,11 @@ func NewESClient(ctx context.Context, endpoint string, cfg *Config, logger *zap.
 		TLS:          cfg.TLSConfig,
 	}
 	// Enable basic auth only when both are set, matching the prior behavior
-	// of omitting the Authorization header unless username and password are present.
-	if cfg.Username != "" && cfg.Password != "" {
+	// of omitting the Authorization header unless username and password file are present.
+	if cfg.Username != "" && cfg.PasswordFilePath != "" {
 		esCfg.Authentication.BasicAuthentication = configoptional.Some(escfg.BasicAuthentication{
-			Username: cfg.Username,
-			Password: cfg.Password,
+			Username:         cfg.Username,
+			PasswordFilePath: cfg.PasswordFilePath,
 		})
 	}
 	if cfg.TokenFilePath != "" {
