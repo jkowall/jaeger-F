@@ -48,7 +48,12 @@ func (tr *TraceReader) GetTraces(
 	traceIDs ...tracestore.GetTraceParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
-		for _, idParams := range traceIDs {
+		distinct, err := tracestore.DistinctTraceParams(traceIDs)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		for _, idParams := range distinct {
 			query := spanstore.GetTraceParameters{
 				TraceID:   ToV1TraceID(idParams.TraceID),
 				StartTime: idParams.Start,

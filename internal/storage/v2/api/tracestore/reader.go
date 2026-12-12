@@ -123,6 +123,27 @@ type GetTraceParams struct {
 	End time.Time
 }
 
+// DistinctTraceParams returns params with each trace ID kept once, at its first
+// occurrence and with that occurrence's time range. It refuses a list longer than
+// MaxSearchDepth with ErrTooManyTraceIDs. Every Reader.GetTraces implementation
+// applies it before loading anything, so a caller cannot make a backend repeat the
+// same lookup by repeating an ID.
+func DistinctTraceParams(params []GetTraceParams) ([]GetTraceParams, error) {
+	if len(params) > int(MaxSearchDepth) {
+		return nil, fmt.Errorf("%w: got %d", ErrTooManyTraceIDs, len(params))
+	}
+	seen := make(map[pcommon.TraceID]struct{}, len(params))
+	distinct := make([]GetTraceParams, 0, len(params))
+	for _, p := range params {
+		if _, ok := seen[p.TraceID]; ok {
+			continue
+		}
+		seen[p.TraceID] = struct{}{}
+		distinct = append(distinct, p)
+	}
+	return distinct, nil
+}
+
 // MaxSearchDepth is the largest SearchDepth the query API and the gRPC storage
 // client accept. It matches ClickHouse's default MaxSearchDepth (10000): a
 // search window, not an int32 bound. 0 is valid and means "backend default" on

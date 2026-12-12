@@ -7,9 +7,11 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 )
 
@@ -42,4 +44,26 @@ func TestTraceQueryParams_ReplacePaginationWithDepth(t *testing.T) {
 		require.ErrorIs(t, err, ErrPaginationUnsupported)
 		assert.ErrorContains(t, err, "do not page yet")
 	})
+}
+
+func TestDistinctTraceParams(t *testing.T) {
+	first := GetTraceParams{TraceID: pcommon.TraceID{1}, Start: time.Unix(1, 0), End: time.Unix(2, 0)}
+	second := GetTraceParams{TraceID: pcommon.TraceID{2}}
+	got, err := DistinctTraceParams([]GetTraceParams{
+		first,
+		{TraceID: pcommon.TraceID{1}, Start: time.Unix(5, 0), End: time.Unix(6, 0)},
+		second,
+		first,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []GetTraceParams{first, second}, got)
+}
+
+func TestDistinctTraceParams_RefusesMoreThanMaxSearchDepth(t *testing.T) {
+	_, err := DistinctTraceParams(make([]GetTraceParams, MaxSearchDepth))
+	require.NoError(t, err)
+
+	_, err = DistinctTraceParams(make([]GetTraceParams, MaxSearchDepth+1))
+	require.ErrorIs(t, err, ErrTooManyTraceIDs)
+	require.ErrorIs(t, err, ErrInvalidQuery)
 }

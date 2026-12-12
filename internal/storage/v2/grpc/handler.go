@@ -61,13 +61,17 @@ func (h *Handler) GetTraces(
 	req *storage.GetTracesRequest,
 	srv storage.TraceReader_GetTracesServer,
 ) error {
-	traceIDs := make([]tracestore.GetTraceParams, len(req.Query))
+	params := make([]tracestore.GetTraceParams, len(req.Query))
 	for i, query := range req.Query {
-		traceIDs[i] = tracestore.GetTraceParams{
+		params[i] = tracestore.GetTraceParams{
 			TraceID: traceIDFromBytes(query.TraceId),
 			Start:   query.StartTime,
 			End:     query.EndTime,
 		}
+	}
+	traceIDs, distinctErr := tracestore.DistinctTraceParams(params)
+	if distinctErr != nil {
+		return status.Error(codes.ResourceExhausted, distinctErr.Error())
 	}
 	for traces, err := range h.traceReader.GetTraces(srv.Context(), traceIDs...) {
 		if err != nil {
