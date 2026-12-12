@@ -184,6 +184,14 @@ func TestValidatePostSpansRequestMalformedWire(t *testing.T) {
 				protowire.Type(6),
 			),
 		},
+		{
+			name: "mismatched end group",
+			wire: protowire.AppendTag(
+				protowire.AppendTag(nil, 99, protowire.StartGroupType),
+				98,
+				protowire.EndGroupType,
+			),
+		},
 		{name: "unexpected end group", wire: protowire.AppendTag(nil, 99, protowire.EndGroupType)},
 		{name: "reserved wire type", wire: protowire.AppendTag(nil, 99, protowire.Type(6))},
 	}
@@ -232,18 +240,23 @@ func TestValidatePostSpansRequestIgnoresNonAllocatingFields(t *testing.T) {
 	require.NoError(t, validatePostSpansRequestWithLimits(request, 10, 10))
 }
 
-func TestCodecRejectsAllocationAmplificationBeforeUnmarshal(t *testing.T) {
-	const maliciousSpanCount = 1_000_000
-
+func TestCodecPostSpansSpanLimitBoundary(t *testing.T) {
 	spanWithProcess := bytesField(10, nil)
-	batch := repeatedBytesField(1, spanWithProcess, maliciousSpanCount)
-	wire := postSpansRequestWire(batch)
-	require.Less(t, len(wire), 4*1024*1024)
 
-	req := &api_v2.PostSpansRequest{}
-	err := newCodec().Unmarshal(mem.BufferSlice{mem.SliceBuffer(wire)}, req)
-	require.ErrorIs(t, err, errPostSpansRequestTooLarge)
-	require.Empty(t, req.Batch.Spans)
+	t.Run("at limit", func(t *testing.T) {
+		wire := postSpansRequestWire(repeatedBytesField(1, spanWithProcess, maxPostSpansRequestSpans))
+		req := &api_v2.PostSpansRequest{}
+		require.NoError(t, newCodec().Unmarshal(mem.BufferSlice{mem.SliceBuffer(wire)}, req))
+		require.Len(t, req.Batch.Spans, maxPostSpansRequestSpans)
+	})
+
+	t.Run("over limit", func(t *testing.T) {
+		wire := postSpansRequestWire(repeatedBytesField(1, spanWithProcess, maxPostSpansRequestSpans+1))
+		req := &api_v2.PostSpansRequest{}
+		err := newCodec().Unmarshal(mem.BufferSlice{mem.SliceBuffer(wire)}, req)
+		require.ErrorIs(t, err, errPostSpansRequestTooLarge)
+		require.Empty(t, req.Batch.Spans)
+	})
 }
 
 func TestCodecPostSpansLimitsFollowFeatureGate(t *testing.T) {
@@ -266,7 +279,7 @@ func TestCodecPostSpansLimitsFollowFeatureGate(t *testing.T) {
 	})
 }
 
-func TestCodecAcceptsRealisticMaxSpanBatch(t *testing.T) {
+func TestCodecAcceptsRealisticMaxSpanBatchWithinDefaultMessageSize(t *testing.T) {
 	newSpan := func(i int) *model.Span {
 		id := uint64(i + 1)
 		span := &model.Span{
@@ -302,11 +315,15 @@ func TestCodecAcceptsRealisticMaxSpanBatch(t *testing.T) {
 	c := newCodec()
 	data, err := c.Marshal(req)
 	require.NoError(t, err)
+	require.LessOrEqual(t, data.Len(), defaultMaxRecvMsgSize)
 
 	decoded := &api_v2.PostSpansRequest{}
 	require.NoError(t, c.Unmarshal(data, decoded))
 	require.Len(t, decoded.Batch.Spans, maxPostSpansRequestSpans)
 }
+
+// defaultMaxRecvMsgSize is the default gRPC server max receive message size.
+const defaultMaxRecvMsgSize = 4 * 1024 * 1024
 
 func postSpansRequestWire(batch []byte) []byte {
 	return bytesField(1, batch)

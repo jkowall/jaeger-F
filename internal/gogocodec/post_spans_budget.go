@@ -17,17 +17,19 @@ var boundPostSpansDecodingGate = featuregate.GlobalRegistry().MustRegister(
 	featuregate.WithRegisterFromVersion("v2.24.0"),
 	featuregate.WithRegisterDescription(
 		"When enabled (the default), a Jaeger gRPC PostSpans request with more than "+
-			"10,000 spans or 262,144 spans, references, tags, logs, log fields and "+
-			"warnings in total is rejected before it is decoded. Disable the gate to "+
-			"decode requests of any size, as before.",
+			"10,000 spans, or more than 262,144 elements in total (counting spans, distinct "+
+			"process objects, process tags, references, tags, logs, log fields and warnings), "+
+			"is rejected before it is decoded. Disable the gate to decode PostSpans requests "+
+			"without these limits.",
 	),
 	featuregate.WithRegisterReferenceURL("https://github.com/jaegertracing/jaeger/pull/10448"),
 )
 
-// The element limit is 4 MiB (the default gRPC max receive size) / 16 bytes, about the
-// wire size of a short tag or log field, so legitimate batches that fit the default
-// message size pass, while 2-byte empty elements that each decode into a ~120-byte
-// struct cannot allocate more than ~30 MiB per request.
+// Limits on a single PostSpansRequest. The element limit counts spans, distinct process
+// objects, process tags, references, tags, logs, log fields and warnings. It is sized as
+// the default 4 MiB gRPC max receive size divided by 16 bytes, roughly the encoded size of
+// a short tag. Both limits apply in addition to the gRPC max receive message size, so a
+// request within that size can still be rejected.
 const (
 	maxPostSpansRequestSpans    = 10_000
 	maxPostSpansRequestElements = 4 * 1024 * 1024 / 16
@@ -162,17 +164,6 @@ func scanWireMessage(data []byte, visitBytesField func(protowire.Number, []byte)
 		}
 		data = data[tagLen:]
 
-		if wireType == protowire.StartGroupType {
-			fieldLen, err := consumeWireGroup(data)
-			if err != nil {
-				return err
-			}
-			data = data[fieldLen:]
-			continue
-		}
-		if wireType == protowire.EndGroupType {
-			return errors.New("unexpected protobuf end group")
-		}
 		if wireType == protowire.BytesType {
 			value, fieldLen := protowire.ConsumeBytes(data)
 			if fieldLen < 0 {
@@ -185,6 +176,9 @@ func scanWireMessage(data []byte, visitBytesField func(protowire.Number, []byte)
 			continue
 		}
 
+		// ConsumeFieldValue skips scalars and groups, rejecting groups whose end tag
+		// does not match the start field number, unexpected end-group tags and
+		// reserved wire types.
 		fieldLen := protowire.ConsumeFieldValue(field, wireType, data)
 		if fieldLen < 0 {
 			return protowire.ParseError(fieldLen)
@@ -192,33 +186,4 @@ func scanWireMessage(data []byte, visitBytesField func(protowire.Number, []byte)
 		data = data[fieldLen:]
 	}
 	return nil
-}
-
-func consumeWireGroup(data []byte) (int, error) {
-	remaining := data
-	depth := 1
-	for len(remaining) > 0 {
-		field, wireType, tagLen := protowire.ConsumeTag(remaining)
-		if tagLen < 0 {
-			return 0, protowire.ParseError(tagLen)
-		}
-		remaining = remaining[tagLen:]
-
-		switch wireType {
-		case protowire.StartGroupType:
-			depth++
-		case protowire.EndGroupType:
-			depth--
-			if depth == 0 {
-				return len(data) - len(remaining), nil
-			}
-		default:
-			fieldLen := protowire.ConsumeFieldValue(field, wireType, remaining)
-			if fieldLen < 0 {
-				return 0, protowire.ParseError(fieldLen)
-			}
-			remaining = remaining[fieldLen:]
-		}
-	}
-	return 0, errors.New("unterminated protobuf group")
 }
