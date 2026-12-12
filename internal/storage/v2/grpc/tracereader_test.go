@@ -1230,7 +1230,7 @@ func TestFindTracesRemoteErrors(t *testing.T) {
 
 func TestSpanQueryConversion(t *testing.T) {
 	filter := p.Span().Name.Eq(p.String("operation"))
-	query := tracestore.SpanQueryParams{Filter: filter, OrderBy: spanOrder()}
+	query := tracestore.SpanQueryParams{Filter: filter, OrderBy: spanOrder(), Pagination: tracestore.Pagination{PageSize: 5}}
 	wire, err := toProtoSpanQuery(query)
 	require.NoError(t, err)
 	got, err := toSpanQueryParams(wire)
@@ -1269,8 +1269,9 @@ func TestSpanClientCannotStartStream(t *testing.T) {
 
 func TestSpanQueryConversionDoesNotValidate(t *testing.T) {
 	query := tracestore.SpanQueryParams{
-		Filter:  &expression.Call{Op: "custom", Args: []expression.Expression{}},
-		OrderBy: []tracestore.SpanSortOrder{{Expression: &expression.AttributeRef{Level: expression.LevelSpan, Key: "priority"}, Direction: "custom"}},
+		Filter:     &expression.Call{Op: "custom", Args: []expression.Expression{}},
+		OrderBy:    []tracestore.SpanSortOrder{{Expression: &expression.AttributeRef{Level: expression.LevelSpan, Key: "priority"}, Direction: "custom"}},
+		Pagination: tracestore.Pagination{PageSize: 5},
 	}
 	wire, err := toProtoSpanQuery(query)
 	require.NoError(t, err)

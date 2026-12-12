@@ -214,7 +214,7 @@ func (*Store) SearchCapabilities(context.Context) (tracestore.SearchCapabilities
 // other spans' resources.
 //
 // The result is one page, sorted by sortingKey and bounded by
-// query.Pagination.PageSize when that is positive. The chunk carries the next
+// query.Pagination.PageSize, which must be positive. The chunk carries the next
 // page's token if more spans match (RFC 0014).
 func (st *Store) FindSpans(ctx context.Context, query tracestore.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error] {
 	m, tenantErr := st.tenantFor(ctx)
