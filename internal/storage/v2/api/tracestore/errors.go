@@ -5,6 +5,7 @@ package tracestore
 
 import (
 	"errors"
+	"fmt"
 )
 
 // This file holds every error the storage API defines for refusing a search; the query service
@@ -60,6 +61,10 @@ var ErrFilterInvalid = InvalidQuery("invalid query filter")
 // field of a level it serves but does not store, or an operator it serves on some
 // references and not others.
 var ErrFilterUnsupported = Unsupported("this storage backend cannot serve this query filter")
+
+// ErrTooManyTraceIDs is returned for a GetTraces call that names more than MaxSearchDepth
+// trace IDs. Every ID costs the backend a lookup, so the list is refused before any is loaded.
+var ErrTooManyTraceIDs = InvalidQuery(fmt.Sprintf("GetTraces accepts at most %d trace IDs", MaxSearchDepth))
 
 // ErrSpanOrderInvalid is returned for an ordering that is malformed on its own terms,
 // independent of any backend (RFC 0016 §6.3).

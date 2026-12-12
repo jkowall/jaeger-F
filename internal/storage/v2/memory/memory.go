@@ -347,7 +347,12 @@ func (st *Store) GetTraces(ctx context.Context, traceIDs ...tracestore.GetTraceP
 			yield(nil, tenantErr)
 			return
 		}
-		traces := m.getTraces(traceIDs...)
+		distinct, err := tracestore.DistinctTraceParams(traceIDs)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		traces := m.getTraces(distinct...)
 		for i := range traces {
 			trace, err := m.cloneTrace(traces[i])
 			if err != nil {

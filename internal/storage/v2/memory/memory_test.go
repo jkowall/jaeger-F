@@ -944,8 +944,8 @@ func TestGetTraces_WriteBetweenResults(t *testing.T) {
 			writeSpan(traceID2)
 		}
 	}
-	assert.Equal(t, []pcommon.TraceID{traceID1, traceID2, traceID1}, traceIDs)
-	assert.Equal(t, []int{1, 2, 1}, spanCounts, "later traces must be copied only when requested")
+	assert.Equal(t, []pcommon.TraceID{traceID1, traceID2}, traceIDs, "a repeated trace ID is loaded once")
+	assert.Equal(t, []int{1, 2}, spanCounts, "later traces must be copied only when requested")
 }
 
 func TestGetTraces_EvictionBetweenResults(t *testing.T) {
