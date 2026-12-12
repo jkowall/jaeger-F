@@ -32,16 +32,16 @@ func TestNewESClientForwardsAuth(t *testing.T) {
 	}{
 		{
 			name: "basic auth both set sends Authorization",
-			configure: func(_ *testing.T, cfg *Config) {
+			configure: func(t *testing.T, cfg *Config) {
 				cfg.Username = "user"
-				cfg.Password = "pass"
+				cfg.PasswordFilePath = tokenFile(t, "pass\n")
 			},
 			wantAuth: "Basic " + base64.StdEncoding.EncodeToString([]byte("user:pass")),
 		},
 		{
 			name: "basic auth password only omits Authorization",
-			configure: func(_ *testing.T, cfg *Config) {
-				cfg.Password = "pass"
+			configure: func(t *testing.T, cfg *Config) {
+				cfg.PasswordFilePath = tokenFile(t, "pass")
 			},
 			wantAuth: "",
 		},
