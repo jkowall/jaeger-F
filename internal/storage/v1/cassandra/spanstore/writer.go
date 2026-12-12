@@ -6,6 +6,7 @@ package spanstore
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -177,9 +178,15 @@ func (s *SpanWriter) writeIndexes(ds *dbmodel.Span) error {
 		SpanKind:      string(spanKind),
 		OperationName: ds.OperationName,
 	})
+	// A refused catalog entry still leaves the span searchable, so the other
+	// indexes are written before the refusal is reported.
+	var catalogErr error
 	if err != nil {
-		// should this be a soft failure?
-		return s.logError(ds, err, "Failed to insert service name and operation name", s.logger)
+		if !errors.Is(err, ErrOperationNotCataloged) {
+			// should this be a soft failure?
+			return s.logError(ds, err, "Failed to insert service name and operation name", s.logger)
+		}
+		catalogErr = err
 	}
 
 	if s.indexFilter(ds, dbmodel.ServiceIndex) {
@@ -204,7 +211,7 @@ func (s *SpanWriter) writeIndexes(ds *dbmodel.Span) error {
 			return s.logError(ds, err, "Failed to index duration", s.logger)
 		}
 	}
-	return nil
+	return catalogErr
 }
 
 func (s *SpanWriter) indexByTags(ds *dbmodel.Span) error {
