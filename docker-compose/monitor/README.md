@@ -79,7 +79,12 @@ docker compose up
 
 ### Option 2: Directly querying from trace storage (ES/OS)
 
+The Elasticsearch stack requires a password for the built-in `elastic` user and has no default.
+Set `ES_PASSWORD` before starting it; Jaeger reads the same variable. Elasticsearch listens on
+`127.0.0.1:9200` only.
+
 ```shell
+export ES_PASSWORD="$(openssl rand -hex 24)"
 docker compose -f docker-compose-elasticsearch.yml up
 ```
 

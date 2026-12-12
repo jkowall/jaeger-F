@@ -5,6 +5,9 @@
 
 set -euf -o pipefail
 
+# shellcheck source=scripts/e2e/es-credentials.sh
+source "$(dirname "${BASH_SOURCE[0]}")/es-credentials.sh"
+
 # Log function that adds timestamp to all messages
 log() {
   echo "[$(date -u '+%Y-%m-%d %H:%M:%S')] $*"
@@ -31,6 +34,10 @@ while getopts "m:h" opt; do
     ;;
   esac
 done
+
+if [ "$METRICSTORE" == "elasticsearch" ]; then
+  setup_es_credentials
+fi
 
 set -x # Enable verbose logging for debugging
 
@@ -67,6 +74,7 @@ success="false"
 
 export SPANMETRICS_FLUSH_INTERVAL=1s # flush quickly to make IT run faster
 
+# Any arguments after the URL are passed on to curl.
 check_service_health() {
   local service_name=$1
   local url=$2
@@ -79,6 +87,7 @@ check_service_health() {
     /dev/null
     --write-out
     "%{http_code}"
+    "${@:3}"
   )
   while [ $SECONDS -lt $end_time ]; do
     if [[ "$(curl "${curl_params[@]}" "${url}")" == "200" ]]; then
@@ -99,7 +108,7 @@ wait_for_services_to_be_healthy() {
 
   case "$METRICSTORE" in
     "elasticsearch")
-      check_service_health "Elasticsearch" "http://localhost:9200"
+      check_service_health "Elasticsearch" "http://localhost:9200" --config "${ES_CURL_CONFIG}"
       ;;
     "opensearch")
       check_service_health "Opensearch" "http://localhost:9200"
@@ -383,6 +392,7 @@ teardown_services() {
     dump_logs
   fi
   docker compose -f $compose_file down
+  cleanup_es_credentials
 }
 
 # Pre-pull all non-jaeger compose services with retry; the jaeger image is
