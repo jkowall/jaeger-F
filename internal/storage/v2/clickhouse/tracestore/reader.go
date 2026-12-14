@@ -99,7 +99,12 @@ func (r *Reader) GetTraces(
 	traceIDs ...tracestore.GetTraceParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
-		for _, traceID := range traceIDs {
+		distinct, err := tracestore.DistinctTraceParams(traceIDs)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		for _, traceID := range distinct {
 			query, args := r.buildGetTracesQuery(traceID)
 			rows, err := r.conn.Query(ctx, query, args...)
 			if err != nil {

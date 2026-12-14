@@ -46,7 +46,12 @@ func (r *TraceReader) GetOperations(ctx context.Context, query tracestore.Operat
 
 func (r *TraceReader) GetTraces(ctx context.Context, traceIDs ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
-		for _, id := range traceIDs {
+		distinct, err := tracestore.DistinctTraceParams(traceIDs)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		for _, id := range distinct {
 			// pcommon.TraceID and cassdbmodel.TraceID are both [16]byte with same byte layout
 			spans, err := r.reader.GetTrace(ctx, cassdbmodel.TraceID(id.TraceID))
 			if err != nil {

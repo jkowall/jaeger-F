@@ -53,8 +53,13 @@ func (*TraceReader) SearchCapabilities(context.Context) (tracestore.SearchCapabi
 
 func (r *TraceReader) GetTraces(ctx context.Context, params ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
-		dbTraceIds := make([]dbmodel.TraceID, 0, len(params))
-		for _, id := range params {
+		distinct, err := tracestore.DistinctTraceParams(params)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		dbTraceIds := make([]dbmodel.TraceID, 0, len(distinct))
+		for _, id := range distinct {
 			dbTraceIds = append(dbTraceIds, dbmodel.TraceID(id.TraceID.String()))
 		}
 		dbTraces, err := r.spanReader.GetTraces(ctx, dbTraceIds)
