@@ -27,7 +27,7 @@ func TestBindFlags(t *testing.T) {
 		"--archive=true",
 		"--timeout=150",
 		"--es.username=admin",
-		"--es.password=qwerty123",
+		"--es.password-file=/etc/jaeger/es-password",
 		"--es.use-ilm=true",
 		"--es.ilm-policy-name=jaeger-ilm",
 		"--skip-dependencies=true",
@@ -40,7 +40,7 @@ func TestBindFlags(t *testing.T) {
 	assert.True(t, c.Archive)
 	assert.Equal(t, 150, c.Timeout)
 	assert.Equal(t, "admin", c.Username)
-	assert.Equal(t, "qwerty123", c.Password)
+	assert.Equal(t, "/etc/jaeger/es-password", c.PasswordFilePath)
 	assert.Equal(t, "jaeger-ilm", c.ILMPolicyName)
 	assert.True(t, c.SkipDependencies)
 	assert.True(t, c.AdaptiveSampling)
@@ -125,9 +125,9 @@ func TestInitFromViper_TLSError(t *testing.T) {
 
 func TestInitFromViper_MultipleAuthMethods(t *testing.T) {
 	tests := map[string][]string{
-		"basic and bearer":   {"--es.username=u", "--es.password=p", "--es.token-file=/token"},
+		"basic and bearer":   {"--es.username=u", "--es.password-file=/password", "--es.token-file=/token"},
 		"bearer and api key": {"--es.token-file=/token", "--es.api-key-file=/apikey"},
-		"all three":          {"--es.username=u", "--es.password=p", "--es.token-file=/token", "--es.api-key-file=/apikey"},
+		"all three":          {"--es.username=u", "--es.password-file=/password", "--es.token-file=/token", "--es.api-key-file=/apikey"},
 	}
 	for name, args := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -144,4 +144,14 @@ func TestInitFromViper_MultipleAuthMethods(t *testing.T) {
 			require.ErrorContains(t, err, "only one of")
 		})
 	}
+}
+
+func TestPasswordFlagIsNotAccepted(t *testing.T) {
+	command := cobra.Command{}
+	flags := &flag.FlagSet{}
+	AddFlags(flags)
+	command.PersistentFlags().AddGoFlagSet(flags)
+
+	err := command.ParseFlags([]string{"--es.password=placeholder"})
+	require.ErrorContains(t, err, "unknown flag: --es.password")
 }
