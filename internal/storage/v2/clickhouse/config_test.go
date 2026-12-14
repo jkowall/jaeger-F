@@ -383,6 +383,7 @@ func TestDefaultConfiguration(t *testing.T) {
 	require.EqualValues(t, defaultMaxSearchDepth, cfg.MaxSearchDepth)
 	require.Equal(t, defaultAttributeMetadataCacheTTL, cfg.AttributeMetadataCacheTTL)
 	require.Equal(t, defaultAttributeMetadataCacheMaxSize, cfg.AttributeMetadataCacheMaxSize)
+	require.Equal(t, 7*24*time.Hour, cfg.TTL)
 }
 
 func TestConfiguration_TLS(t *testing.T) {

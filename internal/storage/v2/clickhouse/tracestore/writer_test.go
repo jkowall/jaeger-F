@@ -7,10 +7,15 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
@@ -30,6 +35,131 @@ func tracesFromSpanRows(rows []*dbmodel.SpanRow) ptrace.Traces {
 	return td
 }
 
+// newFixtureWriter returns a writer whose clock reads the start time of the fixture spans,
+// so that the fixtures fall inside the window of start times it accepts.
+func newFixtureWriter(conn driver.Conn, layout AttributeLayout, opts ...WriterOption) *Writer {
+	w := NewWriter(conn, layout, opts...)
+	w.now = func() time.Time { return now }
+	return w
+}
+
+func tracesStartingAt(starts ...time.Time) ptrace.Traces {
+	td := ptrace.NewTraces()
+	spans := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
+	for i, start := range starts {
+		span := spans.AppendEmpty()
+		span.SetSpanID(pcommon.SpanID{byte(i + 1)})
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
+		span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(time.Millisecond)))
+	}
+	return td
+}
+
+func writtenStartTimes(t *testing.T, rows [][]any) []time.Time {
+	t.Helper()
+	starts := make([]time.Time, 0, len(rows))
+	for _, values := range rows {
+		starts = append(starts, valuesByColumn(t, sql.InsertSpanNestedLayout, values)["start_time"].(time.Time))
+	}
+	return starts
+}
+
+func TestWriter_StartTimeWindow(t *testing.T) {
+	day := 24 * time.Hour
+	tests := []struct {
+		name     string
+		opts     []WriterOption
+		starts   []time.Time
+		expected []time.Time
+	}{
+		{
+			name:     "recent and skewed by less than a day",
+			starts:   []time.Time{now.Add(-time.Hour), now.Add(23 * time.Hour)},
+			expected: []time.Time{now.Add(-time.Hour), now.Add(23 * time.Hour)},
+		},
+		{
+			name:     "far future and far past are dropped",
+			starts:   []time.Time{time.Date(2100, 1, 2, 0, 0, 0, 0, time.UTC), now, time.Date(1900, 6, 1, 0, 0, 0, 0, time.UTC)},
+			expected: []time.Time{now},
+		},
+		{
+			name:     "more than a day ahead is dropped",
+			starts:   []time.Time{now.Add(day + time.Second)},
+			expected: []time.Time{},
+		},
+		{
+			name:     "older than the default window is dropped",
+			starts:   []time.Time{now.Add(-defaultMaxSpanAge - time.Second), now.Add(-defaultMaxSpanAge + time.Hour)},
+			expected: []time.Time{now.Add(-defaultMaxSpanAge + time.Hour)},
+		},
+		{
+			name:     "older than the retention is dropped",
+			opts:     []WriterOption{WithRetention(3 * day)},
+			starts:   []time.Time{now.Add(-3*day - time.Second), now.Add(-2 * day)},
+			expected: []time.Time{now.Add(-2 * day)},
+		},
+		{
+			name:     "a retention longer than the default window keeps the default",
+			opts:     []WriterOption{WithRetention(2 * defaultMaxSpanAge)},
+			starts:   []time.Time{now.Add(-defaultMaxSpanAge - time.Hour)},
+			expected: []time.Time{},
+		},
+		{
+			name: "only the days nearest to today are kept",
+			starts: []time.Time{
+				now.Add(-20 * day), now, now.Add(-9 * day), now.Add(-time.Hour), now.Add(-day), now.Add(-2 * day),
+				now.Add(-3 * day), now.Add(-4 * day), now.Add(-5 * day), now.Add(-6 * day), now.Add(day - time.Hour),
+			},
+			expected: []time.Time{
+				now, now.Add(-time.Hour), now.Add(-day), now.Add(-2 * day),
+				now.Add(-3 * day), now.Add(-4 * day), now.Add(-5 * day), now.Add(-6 * day), now.Add(day - time.Hour),
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := &clickhousetest.Batch{}
+			conn := &clickhousetest.Driver{
+				BatchResponses: map[string]*clickhousetest.BatchResponse{
+					"INSERT INTO spans": {Batch: b},
+				},
+			}
+			w := newFixtureWriter(conn, NestedLayout{}, tt.opts...)
+			require.NoError(t, w.WriteTraces(context.Background(), tracesStartingAt(tt.starts...)))
+			require.True(t, b.SendCalled)
+			got := writtenStartTimes(t, b.Appended)
+			require.Len(t, got, len(tt.expected))
+			for i := range tt.expected {
+				require.True(t, tt.expected[i].Equal(got[i]), "expected %s, got %s", tt.expected[i], got[i])
+			}
+		})
+	}
+}
+
+func TestWriter_LogsDroppedSpans(t *testing.T) {
+	b := &clickhousetest.Batch{}
+	conn := &clickhousetest.Driver{
+		BatchResponses: map[string]*clickhousetest.BatchResponse{
+			"INSERT INTO spans": {Batch: b},
+		},
+	}
+	core, logs := observer.New(zap.WarnLevel)
+	w := newFixtureWriter(conn, NestedLayout{}, WithLogger(zap.New(core)))
+
+	require.NoError(t, w.WriteTraces(context.Background(), tracesStartingAt(now)))
+	require.Zero(t, logs.Len())
+
+	require.NoError(t, w.WriteTraces(context.Background(), tracesStartingAt(now, now.Add(48*time.Hour))))
+	require.Equal(t, 1, logs.Len())
+	require.Equal(t, int64(1), logs.All()[0].ContextMap()["dropped"])
+	require.Len(t, b.Appended, 2)
+}
+
+func TestWithLogger_NilKeepsDefault(t *testing.T) {
+	w := NewWriter(nil, NestedLayout{}, WithLogger(nil))
+	require.NotNil(t, w.logger)
+}
+
 func TestWriter_Success_NestedLayout(t *testing.T) {
 	b := &clickhousetest.Batch{}
 	conn := &clickhousetest.Driver{
@@ -39,7 +169,7 @@ func TestWriter_Success_NestedLayout(t *testing.T) {
 			},
 		},
 	}
-	w := NewWriter(conn, NestedLayout{})
+	w := newFixtureWriter(conn, NestedLayout{})
 
 	td := tracesFromSpanRows(multipleSpans)
 
@@ -71,7 +201,7 @@ func TestWriter_Success_MapLayout(t *testing.T) {
 			},
 		},
 	}
-	w := NewWriter(conn, MapLayout{})
+	w := newFixtureWriter(conn, MapLayout{})
 
 	require.NoError(t, w.WriteTraces(context.Background(), tracesFromSpanRows(multipleSpans)))
 
@@ -178,7 +308,7 @@ func TestWriter_PrepareBatchError(t *testing.T) {
 			},
 		},
 	}
-	w := NewWriter(conn, NestedLayout{})
+	w := newFixtureWriter(conn, NestedLayout{})
 	err := w.WriteTraces(context.Background(), tracesFromSpanRows(multipleSpans))
 	require.ErrorContains(t, err, "failed to prepare batch")
 	require.ErrorIs(t, err, assert.AnError)
@@ -193,7 +323,7 @@ func TestWriter_AppendBatchError(t *testing.T) {
 			},
 		},
 	}
-	w := NewWriter(conn, NestedLayout{})
+	w := newFixtureWriter(conn, NestedLayout{})
 	err := w.WriteTraces(context.Background(), tracesFromSpanRows(multipleSpans))
 	require.ErrorContains(t, err, "failed to append span to batch")
 	require.ErrorIs(t, err, assert.AnError)
@@ -209,7 +339,7 @@ func TestWriter_SendError(t *testing.T) {
 			},
 		},
 	}
-	w := NewWriter(conn, NestedLayout{})
+	w := newFixtureWriter(conn, NestedLayout{})
 	err := w.WriteTraces(context.Background(), tracesFromSpanRows(multipleSpans))
 	require.ErrorContains(t, err, "failed to send batch")
 	require.ErrorIs(t, err, assert.AnError)

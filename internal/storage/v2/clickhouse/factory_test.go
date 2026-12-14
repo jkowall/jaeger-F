@@ -27,6 +27,7 @@ import (
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/config/configtls"
 	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -331,6 +332,36 @@ func TestPurge(t *testing.T) {
 			require.ErrorContains(t, err, tt.expectedError)
 		})
 	}
+}
+
+func TestCreateTraceWriter_DropsSpansOlderThanTTL(t *testing.T) {
+	batch := &clickhousetest.Batch{}
+	core, logs := observer.New(zap.WarnLevel)
+	telset := telemetry.NoopSettings()
+	telset.Logger = zap.New(core)
+	f := &Factory{
+		config: Configuration{TTL: 48 * time.Hour},
+		telset: telset,
+		conn: &clickhousetest.Driver{
+			BatchResponses: map[string]*clickhousetest.BatchResponse{
+				"INSERT INTO spans": {Batch: batch},
+			},
+		},
+		attributeLayout: chtracestore.NestedLayout{},
+	}
+	tw, err := f.CreateTraceWriter()
+	require.NoError(t, err)
+
+	td := ptrace.NewTraces()
+	spans := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
+	for i, age := range []time.Duration{time.Hour, 72 * time.Hour} {
+		span := spans.AppendEmpty()
+		span.SetSpanID(pcommon.SpanID{byte(i + 1)})
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(time.Now().Add(-age)))
+	}
+	require.NoError(t, tw.WriteTraces(context.Background(), td))
+	require.Len(t, batch.Appended, 1)
+	require.Equal(t, 1, logs.Len())
 }
 
 func TestGetProtocol(t *testing.T) {
