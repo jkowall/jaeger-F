@@ -201,6 +201,11 @@ type TraceQueryParams struct {
 // page-size field (RFC 0014 §4).
 const MaxPageSize uint32 = 10000
 
+// DefaultSpanPageSize is the page size a span search gets when its caller leaves it unset. A
+// span query has no SearchDepth, so the page size is its only bound (RFC 0016 §6); every entry
+// point that accepts a span query from a client fills it in before a Reader sees the query.
+const DefaultSpanPageSize uint32 = 100
+
 // Pagination asks for one page of a search result and, on continuation, says where the
 // previous page stopped. It mirrors jaeger.api_v3.Pagination and jaeger.storage.v2.Pagination
 // (RFC 0014 §4, §6).
