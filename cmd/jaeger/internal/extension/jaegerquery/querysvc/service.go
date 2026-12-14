@@ -338,6 +338,11 @@ func (qs QueryService) prepareSearchQuery(
 	if err != nil {
 		return ctx, query, err
 	}
+	// A filter rewritten for a reader without filter support lands in Attributes, so the rewrite
+	// is held to the same bound as attributes the caller sent.
+	if err := query.EnsureAttributesBounded(); err != nil {
+		return ctx, query, err
+	}
 	if query.ServiceName == "" && !caps.WithoutServiceName {
 		return ctx, query, ErrServiceNameRequired
 	}

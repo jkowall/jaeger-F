@@ -45,6 +45,9 @@ func (q TraceQueryParams) toReaderQuery() (tracestore.TraceQueryParams, error) {
 	if q.SearchDepth > tracestore.MaxSearchDepth {
 		return query, fmt.Errorf("%w: search depth must be in [0, %d]", tracestore.ErrInvalidQuery, tracestore.MaxSearchDepth)
 	}
+	if err := query.EnsureAttributesBounded(); err != nil {
+		return query, err
+	}
 	if q.Pagination == nil {
 		if q.SearchDepth == 0 {
 			query.SearchDepth = DefaultSearchDepth

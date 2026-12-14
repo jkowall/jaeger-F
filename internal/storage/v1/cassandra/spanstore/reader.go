@@ -267,7 +267,7 @@ func validateQuery(p *tracestore.TraceQueryParams) error {
 	if (p.DurationMin != 0 || p.DurationMax != 0) && p.Attributes.Len() > 0 {
 		return ErrDurationAndTagQueryNotSupported
 	}
-	return nil
+	return p.EnsureAttributesBounded()
 }
 
 // FindTraces retrieves traces that match the traceQuery
@@ -330,29 +330,29 @@ func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery *trac
 		if err != nil {
 			return nil, err
 		}
-		if traceQuery.Attributes.Len() > 0 {
-			tagTraceIds, err := s.queryByTagsAndLogs(ctx, traceQuery)
-			if err != nil {
-				return nil, err
-			}
-			return dbmodel.IntersectTraceIDs([]dbmodel.UniqueTraceIDs{
-				traceIds,
-				tagTraceIds,
-			}), nil
+		if traceQuery.Attributes.Len() > 0 && len(traceIds) > 0 {
+			return s.queryByTagsAndLogs(ctx, traceQuery, traceIds)
 		}
 		return traceIds, nil
 	}
 	if traceQuery.Attributes.Len() > 0 {
-		return s.queryByTagsAndLogs(ctx, traceQuery)
+		return s.queryByTagsAndLogs(ctx, traceQuery, nil)
 	}
 	return s.queryByService(ctx, traceQuery)
 }
 
-func (s *SpanReader) queryByTagsAndLogs(ctx context.Context, tq *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {
+// queryByTagsAndLogs narrows candidates by each tag in turn; nil candidates means no other
+// predicate has narrowed the search yet. Each result is intersected as it arrives, so at most
+// the running intersection and one tag's result are held, and the remaining tags are not read
+// once nothing is left to match.
+func (s *SpanReader) queryByTagsAndLogs(
+	ctx context.Context,
+	tq *tracestore.TraceQueryParams,
+	candidates dbmodel.UniqueTraceIDs,
+) (dbmodel.UniqueTraceIDs, error) {
 	ctx, span := s.startSpanForQuery(ctx, "queryByTagsAndLogs", queryByTag)
 	defer span.End()
 
-	results := make([]dbmodel.UniqueTraceIDs, 0, tq.Attributes.Len())
 	for k, v := range tq.Attributes.All() {
 		_, childSpan := s.tracer.Start(ctx, "queryByTag")
 		childSpan.SetAttributes(
@@ -373,9 +373,16 @@ func (s *SpanReader) queryByTagsAndLogs(ctx context.Context, tq *tracestore.Trac
 		if err != nil {
 			return nil, err
 		}
-		results = append(results, t)
+		if candidates == nil {
+			candidates = t
+		} else {
+			candidates = dbmodel.IntersectTraceIDs([]dbmodel.UniqueTraceIDs{candidates, t})
+		}
+		if len(candidates) == 0 {
+			break
+		}
 	}
-	return dbmodel.IntersectTraceIDs(results), nil
+	return candidates, nil
 }
 
 func (s *SpanReader) queryByDuration(ctx context.Context, traceQuery *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {
