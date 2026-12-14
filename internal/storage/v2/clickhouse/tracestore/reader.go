@@ -37,6 +37,9 @@ type ReaderConfig struct {
 	// HoistedColumns lists the hoisted columns of the spans table. A search for the attribute
 	// of one of them compares the column.
 	HoistedColumns []HoistedColumn
+	// SearchWindowLimits bounds the start-time window of trace and span searches. The query
+	// service applies its own limits, but a remote-storage client reaches this reader directly.
+	SearchWindowLimits tracestore.SearchWindowLimits
 }
 
 type Reader struct {
@@ -223,6 +226,9 @@ func (r *Reader) FindTraceIDs(
 // findBoundedTraceIDs runs the search and attaches each trace's global bounds. FindTraces and
 // FindTraceIDs both call it.
 func (r *Reader) findBoundedTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]tracestore.FoundTraceID, error) {
+	if err := r.config.SearchWindowLimits.CheckTraceSearch(query); err != nil {
+		return nil, err
+	}
 	ids, err := r.queryCandidateTraceIDs(ctx, query)
 	if err != nil {
 		return nil, err

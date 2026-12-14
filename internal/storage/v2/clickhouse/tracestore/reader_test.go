@@ -745,7 +745,9 @@ func TestFindTraces_Success(t *testing.T) {
 			addTraceSearchResponses(conn)
 			reader := NewReader(conn, NestedLayout{}, testReaderConfig)
 			findTracesIter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-				Attributes: pcommon.NewMap(),
+				StartTimeMin: now.Add(-time.Hour),
+				StartTimeMax: now,
+				Attributes:   pcommon.NewMap(),
 			})
 			traces, err := jiter.FlattenWithErrors(findTracesIter)
 
@@ -802,8 +804,10 @@ func TestFindTraces_SearchDepthExceedsMax(t *testing.T) {
 	addTraceSearchResponses(driver)
 	reader := NewReader(driver, NestedLayout{}, testReaderConfig)
 	iter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-		SearchDepth: 10000,
-		Attributes:  pcommon.NewMap(),
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now,
+		SearchDepth:  10000,
+		Attributes:   pcommon.NewMap(),
 	})
 	_, err := jiter.FlattenWithErrors(iter)
 	require.ErrorContains(t, err, "search depth 10000 exceeds maximum allowed 1000")
@@ -833,7 +837,9 @@ func TestFindTraces_YieldFalseOnSuccessStopsIteration(t *testing.T) {
 	addTraceSearchResponses(conn)
 	reader := NewReader(conn, NestedLayout{}, testReaderConfig)
 	findTracesIter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now,
+		Attributes:   pcommon.NewMap(),
 	})
 
 	var gotTraces []ptrace.Traces
@@ -865,7 +871,9 @@ func TestFindTraces_YieldFalseSkipsRowsError(t *testing.T) {
 	addTraceSearchResponses(conn)
 	reader := NewReader(conn, NestedLayout{}, testReaderConfig)
 	findTracesIter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now,
+		Attributes:   pcommon.NewMap(),
 	})
 
 	called := 0
@@ -904,7 +912,9 @@ func TestFindTraces_ScanErrorStopsIteration(t *testing.T) {
 	addTraceSearchResponses(conn)
 	reader := NewReader(conn, NestedLayout{}, testReaderConfig)
 	iter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now,
+		Attributes:   pcommon.NewMap(),
 	})
 	_, err := jiter.FlattenWithErrors(iter)
 	require.ErrorContains(t, err, "failed to scan span row")
@@ -963,7 +973,9 @@ func TestFindTraces_ErrorCases(t *testing.T) {
 			addTraceSearchResponses(test.driver)
 			reader := NewReader(test.driver, NestedLayout{}, testReaderConfig)
 			iter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-				Attributes: pcommon.NewMap(),
+				StartTimeMin: now.Add(-time.Hour),
+				StartTimeMax: now,
+				Attributes:   pcommon.NewMap(),
 			})
 			_, err := jiter.FlattenWithErrors(iter)
 			require.ErrorContains(t, err, test.expectedErr)
@@ -984,8 +996,10 @@ func TestFindTraces_BuildQueryError(t *testing.T) {
 
 	reader := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig)
 	iter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-		Attributes:  attrs,
-		SearchDepth: 1,
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now,
+		Attributes:   attrs,
+		SearchDepth:  1,
 	})
 	_, err := jiter.FlattenWithErrors(iter)
 	require.ErrorContains(t, err, "failed to build query")
@@ -1065,7 +1079,9 @@ func TestFindTraceIDs_SearchDepthExceedsMax(t *testing.T) {
 	addTraceSearchResponses(driver)
 	reader := NewReader(driver, NestedLayout{}, testReaderConfig)
 	iter := reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
-		SearchDepth: 10000,
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now,
+		SearchDepth:  10000,
 	})
 	_, err := flattenPageChunks(iter)
 	require.ErrorContains(t, err, "search depth 10000 exceeds maximum allowed 1000")
@@ -1087,7 +1103,9 @@ func TestFindTraceIDs_YieldFalseOnSuccessStopsIteration(t *testing.T) {
 	addTraceSearchResponses(conn)
 	reader := NewReader(conn, NestedLayout{}, testReaderConfig)
 	findTraceIDsIter := reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now,
+		Attributes:   pcommon.NewMap(),
 	})
 
 	var gotTraceIDs []tracestore.FoundTraceID
@@ -1133,7 +1151,9 @@ func TestFindTraceIDs_ScanErrorStopsIteration(t *testing.T) {
 	addTraceSearchResponses(conn)
 	reader := NewReader(conn, NestedLayout{}, testReaderConfig)
 	iter := reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now,
+		Attributes:   pcommon.NewMap(),
 	})
 	_, err := flattenPageChunks(iter)
 	require.ErrorContains(t, err, "failed to scan row")
@@ -1168,7 +1188,9 @@ func TestFindTraceIDs_DecodeErrorStopsIteration(t *testing.T) {
 	addTraceSearchResponses(conn)
 	reader := NewReader(conn, NestedLayout{}, ReaderConfig{})
 	iter := reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now,
+		Attributes:   pcommon.NewMap(),
 	})
 	_, err := flattenPageChunks(iter)
 	require.ErrorContains(t, err, "failed to decode trace ID")
@@ -1197,7 +1219,9 @@ func TestFindTraceIDs_ShortTraceIDIsAnError(t *testing.T) {
 	addTraceSearchResponses(conn)
 	reader := NewReader(conn, NestedLayout{}, ReaderConfig{})
 	iter := reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now,
+		Attributes:   pcommon.NewMap(),
 	})
 	_, err := flattenPageChunks(iter)
 	require.ErrorContains(t, err, "failed to decode trace ID")
@@ -1290,7 +1314,9 @@ func TestFindTraceIDs_ErrorCases(t *testing.T) {
 			addTraceSearchResponses(test.driver)
 			reader := NewReader(test.driver, NestedLayout{}, ReaderConfig{})
 			iter := reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
-				Attributes: pcommon.NewMap(),
+				StartTimeMin: now.Add(-time.Hour),
+				StartTimeMax: now,
+				Attributes:   pcommon.NewMap(),
 			})
 			_, err := flattenPageChunks(iter)
 			require.ErrorContains(t, err, test.expectedErr)
@@ -1313,8 +1339,10 @@ func TestFindTraceIDs_BuildQueryError(t *testing.T) {
 
 	reader := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig)
 	iter := reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
-		Attributes:  attrs,
-		SearchDepth: 1,
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now,
+		Attributes:   attrs,
+		SearchDepth:  1,
 	})
 	_, err := flattenPageChunks(iter)
 	require.ErrorContains(t, err, "failed to build query")
@@ -1330,17 +1358,21 @@ func TestFindTraceIDs_Pagination(t *testing.T) {
 	reader := NewReader(driver, NestedLayout{}, testReaderConfig)
 
 	traceIDs, err := flattenPageChunks(reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
-		Pagination: &tracestore.Pagination{PageSize: 7},
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now,
+		Attributes:   pcommon.NewMap(),
+		Pagination:   &tracestore.Pagination{PageSize: 7},
 	}))
 	require.NoError(t, err)
 	require.Len(t, traceIDs, 1)
 	require.Len(t, driver.RecordedArgs, 2)
-	assert.Equal(t, []any{uint32(7)}, driver.RecordedArgs[0], "the page size bounds the candidate search")
+	assert.Equal(t, []any{now.Add(-time.Hour), now, uint32(7)}, driver.RecordedArgs[0], "the page size bounds the candidate search")
 
 	_, err = flattenPageChunks(reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
-		Pagination: &tracestore.Pagination{PageSize: 7, PageToken: "token"},
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now,
+		Attributes:   pcommon.NewMap(),
+		Pagination:   &tracestore.Pagination{PageSize: 7, PageToken: "token"},
 	}))
 	require.ErrorIs(t, err, tracestore.ErrPaginationUnsupported)
 }
@@ -1409,7 +1441,7 @@ func TestFindTraces_NoCandidates(t *testing.T) {
 				sql.SearchTraceIDsBase: {Rows: rows},
 			}}
 			reader := NewReader(conn, NestedLayout{}, testReaderConfig)
-			query := tracestore.TraceQueryParams{Attributes: pcommon.NewMap()}
+			query := tracestore.TraceQueryParams{StartTimeMin: now.Add(-time.Hour), StartTimeMax: now, Attributes: pcommon.NewMap()}
 			if method == "FindTraces" {
 				traces, err := jiter.FlattenWithErrors(reader.FindTraces(t.Context(), query))
 				require.NoError(t, err)
@@ -1437,7 +1469,7 @@ func TestFindTraceIDs_MissingTimestamps(t *testing.T) {
 		sql.SearchTraceIDsBase: {Rows: candidates}, sql.SelectTraceIDTimestamps: {Rows: timestamps},
 	}}
 	reader := NewReader(conn, NestedLayout{}, testReaderConfig)
-	ids, err := flattenPageChunks(reader.FindTraceIDs(t.Context(), tracestore.TraceQueryParams{Attributes: pcommon.NewMap()}))
+	ids, err := flattenPageChunks(reader.FindTraceIDs(t.Context(), tracestore.TraceQueryParams{StartTimeMin: now.Add(-time.Hour), StartTimeMax: now, Attributes: pcommon.NewMap()}))
 	require.NoError(t, err)
 	require.Equal(t, []tracestore.FoundTraceID{
 		{TraceID: pcommon.TraceID{15: 1}},
@@ -1470,7 +1502,7 @@ func TestFindTraceIDs_TimestampStageErrors(t *testing.T) {
 				conn.QueryResponses[sql.SelectTraceIDTimestamps] = &clickhousetest.QueryResponse{Err: tc.queryErr}
 			}
 			reader := NewReader(conn, NestedLayout{}, testReaderConfig)
-			_, err := flattenPageChunks(reader.FindTraceIDs(t.Context(), tracestore.TraceQueryParams{Attributes: pcommon.NewMap()}))
+			_, err := flattenPageChunks(reader.FindTraceIDs(t.Context(), tracestore.TraceQueryParams{StartTimeMin: now.Add(-time.Hour), StartTimeMax: now, Attributes: pcommon.NewMap()}))
 			require.ErrorContains(t, err, tc.expected)
 			if tc.queryErr != nil {
 				require.ErrorIs(t, err, tc.queryErr)
@@ -1490,7 +1522,7 @@ func TestFindTraces_CloseError(t *testing.T) {
 	}}
 	addTraceSearchResponses(conn)
 	reader := NewReader(conn, NestedLayout{}, testReaderConfig)
-	_, err := jiter.FlattenWithErrors(reader.FindTraces(t.Context(), tracestore.TraceQueryParams{Attributes: pcommon.NewMap()}))
+	_, err := jiter.FlattenWithErrors(reader.FindTraces(t.Context(), tracestore.TraceQueryParams{StartTimeMin: now.Add(-time.Hour), StartTimeMax: now, Attributes: pcommon.NewMap()}))
 	require.ErrorContains(t, err, "failed to close rows")
 	require.ErrorIs(t, err, assert.AnError)
 }

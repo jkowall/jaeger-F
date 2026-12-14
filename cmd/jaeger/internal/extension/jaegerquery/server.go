@@ -110,6 +110,10 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 		MaxClockSkewAdjust: s.config.MaxClockSkewAdjust,
 		MaxTraceSize:       s.config.MaxTraceSize,
 		Interceptors:       interceptors,
+		SearchWindowLimits: tracestore.SearchWindowLimits{
+			MaxSearchWindow:       s.config.MaxSearchWindow,
+			MaxDurationSortWindow: s.config.MaxDurationSortWindow,
+		},
 	}
 	if err := s.addArchiveStorage(&opts, storageExt); err != nil {
 		return err

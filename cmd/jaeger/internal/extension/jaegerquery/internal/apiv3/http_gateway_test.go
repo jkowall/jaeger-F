@@ -781,8 +781,8 @@ func TestHTTPGatewayFindTraceSummariesInvalidQuery(t *testing.T) {
 // tracestore.SpanQueryParams the reader should be dispatched: the caller sent no pagination, so
 // the query service fills in the default page size on the way through.
 func mockFindSpansQuery() (url.Values, tracestore.SpanQueryParams) {
-	tMin := time.Now().Add(-time.Hour).UTC().Truncate(time.Nanosecond)
 	tMax := time.Now().UTC().Truncate(time.Nanosecond)
+	tMin := tMax.Add(-time.Hour)
 	q := url.Values{}
 	q.Set("query.startTimeMin", tMin.Format(time.RFC3339Nano))
 	q.Set("query.startTimeMax", tMax.Format(time.RFC3339Nano))

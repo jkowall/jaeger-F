@@ -47,6 +47,9 @@ type QueryServiceOptions struct {
 	// it named them. The query service invokes their OnTraceQuery around every trace search and their
 	// OnTraceResult around every batch of loaded traces. Most deployments configure none.
 	Interceptors []queryinterceptor.Interceptor
+	// SearchWindowLimits bounds the start-time window of trace and span searches. A zero field
+	// takes the default in package tracestore.
+	SearchWindowLimits tracestore.SearchWindowLimits
 }
 
 // QueryService provides methods to query data from the storage.
@@ -308,6 +311,9 @@ func (qs QueryService) prepareSearchQuery(
 	if err != nil {
 		return ctx, query, err
 	}
+	if err := qs.options.SearchWindowLimits.CheckTraceSearch(query); err != nil {
+		return ctx, query, err
+	}
 	if query.Filter != nil {
 		// None of these refusals depends on the backend, so they come before the capability call
 		// rather than after it.
@@ -361,6 +367,9 @@ func (qs QueryService) prepareSpanSearchQuery(
 ) (context.Context, tracestore.SpanQueryParams, error) {
 	query, err := request.toReaderQuery()
 	if err != nil {
+		return ctx, query, err
+	}
+	if err := qs.options.SearchWindowLimits.CheckSpanSearch(query); err != nil {
 		return ctx, query, err
 	}
 	if len(request.Projection) > 0 {
