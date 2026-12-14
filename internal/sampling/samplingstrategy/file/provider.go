@@ -4,15 +4,16 @@
 package file
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -28,6 +29,13 @@ var nullJSON = []byte("null")
 
 // errServiceUnavailable is returned when the strategies URL responds with 503.
 var errServiceUnavailable = errors.New("sampling strategies URL is temporarily unavailable")
+
+const (
+	maxStrategiesResponseBytes = 10 << 20
+	maxStrategiesRedirects     = 10
+)
+
+var strategiesHTTPClient = &http.Client{CheckRedirect: sameOriginRedirectPolicy}
 
 type samplingProvider struct {
 	logger *zap.Logger
@@ -103,29 +111,50 @@ func (h *samplingProvider) downloadSamplingStrategies(samplingURL string) ([]byt
 	if err != nil {
 		return nil, fmt.Errorf("cannot construct HTTP request: %w", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := strategiesHTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download sampling strategies: %w", err)
 	}
 	defer resp.Body.Close()
 
-	buf := new(bytes.Buffer)
-	if _, err = buf.ReadFrom(resp.Body); err != nil {
-		return nil, fmt.Errorf("failed to read sampling strategies HTTP response body: %w", err)
-	}
-
+	// Bodies of non-success responses are never read or reported, since they
+	// may come from an endpoint other than a sampling strategies server.
 	if resp.StatusCode == http.StatusServiceUnavailable {
 		return nil, errServiceUnavailable
 	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
 		return nil, fmt.Errorf(
-			"receiving %s while downloading strategies file: %s",
+			"receiving %s while downloading strategies file: redirects to a different scheme or host are not followed",
 			resp.Status,
-			buf.String(),
 		)
 	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("receiving %s while downloading strategies file", resp.Status)
+	}
 
-	return buf.Bytes(), nil
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxStrategiesResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read sampling strategies HTTP response body: %w", err)
+	}
+	if len(body) > maxStrategiesResponseBytes {
+		return nil, fmt.Errorf("sampling strategies HTTP response body exceeds %d bytes", maxStrategiesResponseBytes)
+	}
+	return body, nil
+}
+
+// sameOriginRedirectPolicy stops at any redirect whose scheme or host differs
+// from the originally requested URL, so the redirecting response is returned
+// to the caller instead of a request being sent to a host the operator never
+// configured.
+func sameOriginRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxStrategiesRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxStrategiesRedirects)
+	}
+	orig := via[0].URL
+	if !strings.EqualFold(req.URL.Scheme, orig.Scheme) || !strings.EqualFold(req.URL.Host, orig.Host) {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
 
 func isURL(str string) bool {
@@ -188,7 +217,10 @@ func (h *samplingProvider) updateSamplingStrategy(dataBytes []byte) error {
 		return errors.New("sampling strategies are null")
 	}
 	h.parseStrategies(strategies)
-	h.logger.Info("Updated sampling strategies:" + string(dataBytes))
+	h.logger.Info("Updated sampling strategies",
+		zap.Bool("default_strategy", strategies.DefaultStrategy != nil),
+		zap.Int("service_strategies", len(strategies.ServiceStrategies)),
+	)
 	return nil
 }
 
