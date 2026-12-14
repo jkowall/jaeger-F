@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -610,6 +612,158 @@ func TestServiceNoPerOperationStrategies(t *testing.T) {
 			}
 		})
 	}
+}
+
+// newLoopbackServer listens on the given loopback address so a test can
+// distinguish the host an operator configured from a host named only by
+// a redirect.
+func newLoopbackServer(t *testing.T, ip string, handler http.Handler) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(handler)
+	require.NoError(t, srv.Listener.Close())
+	ln, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
+	require.NoError(t, err)
+	srv.Listener = ln
+	srv.Start()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestSamplingStrategiesCrossHostRedirectIsNotFetched checks that a strategies
+// URL which redirects to another host does not cause that host to be requested,
+// and that the other host's body is not returned or written to the provider log.
+// The body is JSON that is not a sampling document, which the loader otherwise
+// accepts and records on reload.
+func TestSamplingStrategiesCrossHostRedirectIsNotFetched(t *testing.T) {
+	const sentinel = "sampling-redirect-document-sentinel"
+	document := `{"not_a_sampling_strategy":"` + sentinel + `"}`
+
+	var strategyHits atomic.Int32
+	var otherHits atomic.Int32
+	other := newLoopbackServer(t, "127.0.0.2", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		otherHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, document)
+	}))
+	configured := newLoopbackServer(t, "127.0.0.1", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		strategyHits.Add(1)
+		http.Redirect(w, r, other.URL+"/document", http.StatusFound)
+	}))
+
+	logger, logs := testutils.NewLogger()
+	provider, err := NewProvider(Options{
+		StrategiesFile:             configured.URL,
+		ReloadInterval:             20 * time.Millisecond,
+		DefaultSamplingProbability: DefaultSamplingProbability,
+	}, logger)
+	if err == nil {
+		t.Cleanup(func() { require.NoError(t, provider.Close()) })
+		before := strategyHits.Load()
+		require.Eventually(t, func() bool {
+			return strategyHits.Load() > before
+		}, 2*time.Second, 5*time.Millisecond)
+		// Let the reload record a successful body if it fetched one.
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	assert.Zero(t, otherHits.Load(), "strategies loader requested a host named only by a redirect")
+	assert.NotContains(t, logs.String(), sentinel)
+	if err != nil {
+		assert.NotContains(t, err.Error(), sentinel)
+	}
+}
+
+// TestSamplingStrategiesRedirectErrorOmitsTargetBody checks the startup path:
+// a non-success response from a redirect target must not be requested, and its
+// body must not be included in the error returned to the caller.
+func TestSamplingStrategiesRedirectErrorOmitsTargetBody(t *testing.T) {
+	const sentinel = "sampling-redirect-error-sentinel"
+
+	var otherHits atomic.Int32
+	other := newLoopbackServer(t, "127.0.0.2", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		otherHits.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, sentinel)
+	}))
+	configured := newLoopbackServer(t, "127.0.0.1", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/denied", http.StatusFound)
+	}))
+
+	logger, logs := testutils.NewLogger()
+	_, err := NewProvider(Options{
+		StrategiesFile:             configured.URL,
+		DefaultSamplingProbability: DefaultSamplingProbability,
+	}, logger)
+
+	assert.Zero(t, otherHits.Load(), "strategies loader requested a host named only by a redirect")
+	assert.NotContains(t, logs.String(), sentinel)
+	if err != nil {
+		assert.NotContains(t, err.Error(), sentinel)
+	}
+}
+
+// TestSamplingStrategiesReloadRedirectIsNotFetchedOrLogged checks the reload
+// path after a normal strategies document has already been loaded. A later
+// redirect, including one whose target answers with a non-success body, must
+// not be followed and that body must not be written to the log.
+func TestSamplingStrategiesReloadRedirectIsNotFetchedOrLogged(t *testing.T) {
+	const (
+		documentSentinel = "sampling-redirect-reload-document-sentinel"
+		errorSentinel    = "sampling-redirect-reload-error-sentinel"
+	)
+
+	var mode atomic.Int32 // 0: sampling document, 1: redirect to JSON, 2: redirect to non-success
+	var strategyHits atomic.Int32
+	var otherHits atomic.Int32
+	other := newLoopbackServer(t, "127.0.0.2", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherHits.Add(1)
+		if strings.HasSuffix(r.URL.Path, "/denied") {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, errorSentinel)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"not_a_sampling_strategy":"`+documentSentinel+`"}`)
+	}))
+	configured := newLoopbackServer(t, "127.0.0.1", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		strategyHits.Add(1)
+		switch mode.Load() {
+		case 1:
+			http.Redirect(w, r, other.URL+"/document", http.StatusFound)
+		case 2:
+			http.Redirect(w, r, other.URL+"/denied", http.StatusFound)
+		default:
+			_, _ = io.WriteString(w, strategiesJSON(0.8))
+		}
+	}))
+
+	logger, logs := testutils.NewLogger()
+	provider, err := NewProvider(Options{
+		StrategiesFile:             configured.URL,
+		ReloadInterval:             20 * time.Millisecond,
+		DefaultSamplingProbability: DefaultSamplingProbability,
+	}, logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, provider.Close()) })
+
+	waitForReload := func() {
+		t.Helper()
+		before := strategyHits.Load()
+		require.Eventually(t, func() bool {
+			return strategyHits.Load() > before
+		}, 2*time.Second, 5*time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	mode.Store(1)
+	waitForReload()
+	assert.Zero(t, otherHits.Load(), "reload requested a host named only by a redirect")
+	assert.NotContains(t, logs.String(), documentSentinel)
+
+	mode.Store(2)
+	waitForReload()
+	assert.Zero(t, otherHits.Load(), "reload requested a host named only by a redirect")
+	assert.NotContains(t, logs.String(), errorSentinel)
 }
 
 func TestSamplingStrategyLoader(t *testing.T) {
