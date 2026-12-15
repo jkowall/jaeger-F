@@ -26,6 +26,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger/internal/auth/bearertoken"
@@ -155,8 +156,8 @@ func TestGetLatencies(t *testing.T) {
 				"operation":    "/OrderResult",
 				"service_name": "emailservice",
 			},
-			wantPromQlQuery: `histogram_quantile(0.95, sum(rate(duration_bucket{service_name =~ "emailservice", ` +
-				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name,le))`,
+			wantPromQlQuery: `topk(500, histogram_quantile(0.95, sum(rate(duration_bucket{service_name =~ "emailservice", ` +
+				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name,le)))`,
 		},
 		{
 			name:             "two services and span kinds result in regex 'or' symbol in query",
@@ -187,8 +188,8 @@ func TestGetLatencies(t *testing.T) {
 				"operation":    "/OrderResult",
 				"service_name": "emailservice",
 			},
-			wantPromQlQuery: `histogram_quantile(0.95, sum(rate(span_metrics_duration_bucket{service_name =~ "emailservice", ` +
-				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name,le))`,
+			wantPromQlQuery: `topk(500, histogram_quantile(0.95, sum(rate(span_metrics_duration_bucket{service_name =~ "emailservice", ` +
+				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name,le)))`,
 		},
 		{
 			name:             "enable support for spanmetrics connector with normalized metric name",
@@ -206,8 +207,8 @@ func TestGetLatencies(t *testing.T) {
 				"operation":    "/OrderResult",
 				"service_name": "emailservice",
 			},
-			wantPromQlQuery: `histogram_quantile(0.95, sum(rate(duration_seconds_bucket{service_name =~ "emailservice", ` +
-				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name,le))`,
+			wantPromQlQuery: `topk(500, histogram_quantile(0.95, sum(rate(duration_seconds_bucket{service_name =~ "emailservice", ` +
+				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name,le)))`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -258,8 +259,8 @@ func TestGetCallRates(t *testing.T) {
 				"operation":    "/OrderResult",
 				"service_name": "emailservice",
 			},
-			wantPromQlQuery: `sum(rate(calls{service_name =~ "emailservice", ` +
-				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`,
+			wantPromQlQuery: `topk(500, sum(rate(calls{service_name =~ "emailservice", ` +
+				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name))`,
 		},
 		{
 			name:             "two services and span kinds result in regex 'or' symbol in query",
@@ -289,8 +290,8 @@ func TestGetCallRates(t *testing.T) {
 				"operation":    "/OrderResult",
 				"service_name": "emailservice",
 			},
-			wantPromQlQuery: `sum(rate(span_metrics_calls{service_name =~ "emailservice", ` +
-				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`,
+			wantPromQlQuery: `topk(500, sum(rate(span_metrics_calls{service_name =~ "emailservice", ` +
+				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name))`,
 		},
 		{
 			name:             "enable support for spanmetrics connector with normalized metric name",
@@ -307,8 +308,8 @@ func TestGetCallRates(t *testing.T) {
 				"operation":    "/OrderResult",
 				"service_name": "emailservice",
 			},
-			wantPromQlQuery: `sum(rate(calls_total{service_name =~ "emailservice", ` +
-				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`,
+			wantPromQlQuery: `topk(500, sum(rate(calls_total{service_name =~ "emailservice", ` +
+				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name))`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -423,9 +424,9 @@ func TestGetErrorRates(t *testing.T) {
 				"operation":    "/OrderResult",
 				"service_name": "emailservice",
 			},
-			wantPromQlQuery: `sum(rate(calls{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
+			wantPromQlQuery: `topk(500, sum(rate(calls{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
 				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name) / ` +
-				`sum(rate(calls{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`,
+				`sum(rate(calls{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name))`,
 		},
 		{
 			name:             "two services and span kinds result in regex 'or' symbol in query",
@@ -475,9 +476,9 @@ func TestGetErrorRates(t *testing.T) {
 				"operation":    "/OrderResult",
 				"service_name": "emailservice",
 			},
-			wantPromQlQuery: `sum(rate(span_metrics_calls{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
+			wantPromQlQuery: `topk(500, sum(rate(span_metrics_calls{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
 				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name) / ` +
-				`sum(rate(span_metrics_calls{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`,
+				`sum(rate(span_metrics_calls{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name))`,
 		},
 		{
 			name:             "enable support for spanmetrics connector with normalized metric name",
@@ -494,9 +495,9 @@ func TestGetErrorRates(t *testing.T) {
 				"operation":    "/OrderResult",
 				"service_name": "emailservice",
 			},
-			wantPromQlQuery: `sum(rate(calls_total{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
+			wantPromQlQuery: `topk(500, sum(rate(calls_total{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
 				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name) / ` +
-				`sum(rate(calls_total{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`,
+				`sum(rate(calls_total{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name))`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1285,6 +1286,63 @@ func TestGetDimensionsEmpty(t *testing.T) {
 	got, err := reader.GetDimensions(context.Background())
 	require.NoError(t, err)
 	assert.Empty(t, got)
+}
+
+func TestGroupByOperationCapsSeries(t *testing.T) {
+	const operations = maxOperationSeries + 50
+	var gotQueries []string
+	mockPrometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.NoError(t, r.ParseForm())
+		gotQueries = append(gotQueries, r.Form.Get("query"))
+		// Simulates per-step topk selecting different operations at each step,
+		// so the range result holds more distinct series than the cap.
+		var b strings.Builder
+		b.WriteString(`{"status":"success","data":{"resultType":"matrix","result":[`)
+		for i := range operations {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString(`{"metric":{"service_name":"frontend","span_name":"op-` + strconv.Itoa(i) + `"},"values":[[1700000000,"1"]]}`)
+		}
+		b.WriteString(`]}}`)
+		_, err := w.Write([]byte(b.String()))
+		assert.NoError(t, err)
+	}))
+	defer mockPrometheus.Close()
+
+	cfg := defaultConfig
+	cfg.ServerURL = mockPrometheus.URL
+	cfg.ConnectTimeout = defaultTimeout
+	reader, err := NewMetricsReader(cfg, zap.NewNop(), noop.NewTracerProvider(), nil)
+	require.NoError(t, err)
+
+	base := buildTestBaseQueryParametersFrom(metricsTestCase{
+		serviceNames:     []string{"frontend"},
+		groupByOperation: true,
+	})
+	queries := map[string]func() (*metrics.MetricFamily, error){
+		"latencies": func() (*metrics.MetricFamily, error) {
+			return reader.GetLatencies(context.Background(), &metricstore.LatenciesQueryParameters{BaseQueryParameters: base, Quantile: 0.95})
+		},
+		"calls": func() (*metrics.MetricFamily, error) {
+			return reader.GetCallRates(context.Background(), &metricstore.CallRateQueryParameters{BaseQueryParameters: base})
+		},
+		"errors": func() (*metrics.MetricFamily, error) {
+			return reader.GetErrorRates(context.Background(), &metricstore.ErrorRateQueryParameters{BaseQueryParameters: base})
+		},
+	}
+	for name, query := range queries {
+		t.Run(name, func(t *testing.T) {
+			gotQueries = nil
+			family, err := query()
+			require.NoError(t, err)
+			assert.Len(t, family.Metrics, maxOperationSeries)
+			require.NotEmpty(t, gotQueries)
+			for _, q := range gotQueries {
+				assert.True(t, strings.HasPrefix(q, "topk(500, "), q)
+			}
+		})
+	}
 }
 
 func prepareMetricsReaderAndServer(t *testing.T, cfg config.Configuration, wantPromQlQuery string, wantWarnings []string, tracer trace.TracerProvider) (metricstore.Reader, *httptest.Server) {

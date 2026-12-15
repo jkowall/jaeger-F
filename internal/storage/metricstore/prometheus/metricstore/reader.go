@@ -19,6 +19,7 @@ import (
 
 	"github.com/prometheus/client_golang/api"
 	promapi "github.com/prometheus/client_golang/api/prometheus/v1"
+	"github.com/prometheus/common/model"
 	"go.opentelemetry.io/collector/extension/extensionauth"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -33,6 +34,12 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 )
+
+// maxOperationSeries caps how many per-operation series a groupByOperation
+// query returns. Operation names come from ingested spans, so without a cap
+// the number of series, and the memory needed to hold them, is chosen by
+// whoever sends spans.
+const maxOperationSeries = 500
 
 type (
 	// MetricsReader is a Prometheus metrics reader.
@@ -320,6 +327,14 @@ func (m MetricsReader) executeQuery(ctx context.Context, p metricsQueryParams) (
 		m.logger.Warn("Warnings detected on Prometheus query", zap.Any("warnings", warnings), zap.String("query", promQuery), zap.Any("range", queryRange))
 	}
 
+	// topk is evaluated per step, so a range query can still return more
+	// distinct series than the cap when the top operations vary over time.
+	if matrix, ok := mv.(model.Matrix); ok && p.GroupByOperation && len(matrix) > maxOperationSeries {
+		m.logger.Warn("Truncating per-operation metrics query results",
+			zap.Int("series", len(matrix)), zap.Int("limit", maxOperationSeries), zap.String("query", promQuery))
+		mv = matrix[:maxOperationSeries]
+	}
+
 	m.logger.Debug("Prometheus query results", zap.String("results", mv.String()), zap.String("query", promQuery), zap.Any("range", queryRange))
 
 	return m.metricsTranslator.ToDomainMetricsFamily(
@@ -361,7 +376,11 @@ func (m MetricsReader) buildPromQuery(metricsParams metricsQueryParams) (string,
 		rate:          promqlDurationString(metricsParams.RatePer),
 		groupBy:       strings.Join(groupBy, ","),
 	}
-	return metricsParams.buildPromQuery(promParams), nil
+	query := metricsParams.buildPromQuery(promParams)
+	if metricsParams.GroupByOperation {
+		query = fmt.Sprintf("topk(%d, %s)", maxOperationSeries, query)
+	}
+	return query, nil
 }
 
 // buildExtraFilterSelectors converts the pre-configured Filters map into
