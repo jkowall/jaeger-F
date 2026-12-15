@@ -172,7 +172,11 @@ func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndI
 			// that has not yet been filled with traces.
 			break
 		}
-		if validTrace(traceById.trace, query, filter) {
+		matched, err := validTrace(traceById.trace, query, filter)
+		if err != nil {
+			return nil, err
+		}
+		if matched {
 			traceAndIds = append(traceAndIds, traceById)
 		}
 	}
@@ -214,8 +218,12 @@ func (t *Tenant) findSpans(query tracestore.SpanQueryParams, after *cursor[sorti
 					if !spanStartsWithin(span, query.StartTimeMin, query.StartTimeMax) {
 						continue
 					}
-					if !matchesFilter(filter, resourceSpan.Resource(), scopeSpan.Scope(), span,
-						resourceSpan.SchemaUrl(), scopeSpan.SchemaUrl()) {
+					matched, err := matchesFilter(filter, resourceSpan.Resource(), scopeSpan.Scope(), span,
+						resourceSpan.SchemaUrl(), scopeSpan.SchemaUrl())
+					if err != nil {
+						return ptrace.Traces{}, nil, err
+					}
+					if !matched {
 						continue
 					}
 					ctx := filterCtx{
@@ -281,7 +289,10 @@ func (t *Tenant) findTraceAndIdsPage(query tracestore.TraceQueryParams, after *c
 		if entry.id.IsEmpty() {
 			continue
 		}
-		startTime, ok := latestMatchingSpanStart(entry.trace, query, filter)
+		startTime, ok, err := latestMatchingSpanStart(entry.trace, query, filter)
+		if err != nil {
+			return nil, nil, err
+		}
 		if !ok {
 			continue
 		}
@@ -416,31 +427,31 @@ func findServiceNameWithSpanId(trace ptrace.Traces, spanId pcommon.SpanID) (stri
 }
 
 // validTrace reports whether any span of the trace matches the query.
-func validTrace(td ptrace.Traces, query tracestore.TraceQueryParams, filter preparedFilter) bool {
+func validTrace(td ptrace.Traces, query tracestore.TraceQueryParams, filter preparedFilter) (bool, error) {
 	matched := false
-	forEachMatchingSpan(td, query, filter, func(ptrace.Span) bool {
+	err := forEachMatchingSpan(td, query, filter, func(ptrace.Span) bool {
 		matched = true
 		return false
 	})
-	return matched
+	return matched, err
 }
 
 // latestMatchingSpanStart returns the latest start time among the trace's
 // matching spans, and false if none matches.
-func latestMatchingSpanStart(td ptrace.Traces, query tracestore.TraceQueryParams, filter preparedFilter) (pcommon.Timestamp, bool) {
+func latestMatchingSpanStart(td ptrace.Traces, query tracestore.TraceQueryParams, filter preparedFilter) (pcommon.Timestamp, bool, error) {
 	var latest pcommon.Timestamp
 	matched := false
-	forEachMatchingSpan(td, query, filter, func(span ptrace.Span) bool {
+	err := forEachMatchingSpan(td, query, filter, func(span ptrace.Span) bool {
 		matched = true
 		latest = max(latest, span.StartTimestamp())
 		return true
 	})
-	return latest, matched
+	return latest, matched, err
 }
 
 // forEachMatchingSpan calls visit on each span of the trace that matches the
-// query, stopping when visit returns false.
-func forEachMatchingSpan(td ptrace.Traces, query tracestore.TraceQueryParams, filter preparedFilter, visit func(ptrace.Span) bool) {
+// query, stopping when visit returns false or the filter cannot be evaluated.
+func forEachMatchingSpan(td ptrace.Traces, query tracestore.TraceQueryParams, filter preparedFilter, visit func(ptrace.Span) bool) error {
 	for _, resourceSpan := range td.ResourceSpans().All() {
 		// query.ServiceName is always empty when query.Filter is set (the two are
 		// mutually exclusive, enforced before a Reader ever sees the query), so this
@@ -451,13 +462,18 @@ func forEachMatchingSpan(td ptrace.Traces, query tracestore.TraceQueryParams, fi
 		}
 		for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
 			for _, span := range scopeSpan.Spans().All() {
-				if validSpan(resourceSpan.Resource(), scopeSpan.Scope(), span, query, filter,
-					resourceSpan.SchemaUrl(), scopeSpan.SchemaUrl()) && !visit(span) {
-					return
+				matched, err := validSpan(resourceSpan.Resource(), scopeSpan.Scope(), span, query, filter,
+					resourceSpan.SchemaUrl(), scopeSpan.SchemaUrl())
+				if err != nil {
+					return err
+				}
+				if matched && !visit(span) {
+					return nil
 				}
 			}
 		}
 	}
+	return nil
 }
 
 func validResource(resource pcommon.Resource, query tracestore.TraceQueryParams) bool {
@@ -467,18 +483,24 @@ func validResource(resource pcommon.Resource, query tracestore.TraceQueryParams)
 func validSpan(
 	resource pcommon.Resource, scope pcommon.InstrumentationScope, span ptrace.Span, query tracestore.TraceQueryParams,
 	filter preparedFilter, resourceSchemaURL, scopeSchemaURL string,
-) bool {
+) (bool, error) {
 	if query.Filter != nil {
 		// The structured filter is a complete alternative to every predicate field
 		// below it (ServiceName, OperationName, Attributes, the duration bounds), not
 		// one more thing to combine with them (enforced by EnsureFilterStandsAlone
-		// before a Reader ever sees the query), so it fully replaces this function's
-		// legacy path rather than adding to it. The time range stays a query-level
-		// bound on FindTraces regardless of which predicate model is in play.
-		return spanStartsWithin(span, query.StartTimeMin, query.StartTimeMax) &&
-			matchesFilter(filter, resource, scope, span, resourceSchemaURL, scopeSchemaURL)
+		// before a Reader ever sees the query), so it fully replaces the legacy path
+		// rather than adding to it. The time range stays a query-level bound on
+		// FindTraces regardless of which predicate model is in play.
+		if !spanStartsWithin(span, query.StartTimeMin, query.StartTimeMax) {
+			return false, nil
+		}
+		return matchesFilter(filter, resource, scope, span, resourceSchemaURL, scopeSchemaURL)
 	}
+	return validLegacySpan(resource, scope, span, query), nil
+}
 
+// validLegacySpan is validSpan for a query that carries no structured filter.
+func validLegacySpan(resource pcommon.Resource, scope pcommon.InstrumentationScope, span ptrace.Span, query tracestore.TraceQueryParams) bool {
 	resourceAttributes := resource.Attributes()
 	if query.OperationName != "" && query.OperationName != span.Name() {
 		return false
