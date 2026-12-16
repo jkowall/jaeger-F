@@ -50,9 +50,11 @@ services:
       - "../../monitoring/jaeger-mixin/dashboard-for-grafana.json:/etc/grafana/provisioning/dashboards/jaeger.json:ro"
     environment:
       - GF_AUTH_ANONYMOUS_ENABLED=true
-      - GF_AUTH_ANONYMOUS_ORG_ROLE=Admin
+      # Anonymous visitors can only view. Changing datasources or org users requires signing in.
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
     ports:
-      - "3000:3000"
+      # Unauthenticated reads proxy to Prometheus, so keep them on the local host.
+      - "127.0.0.1:3000:3000"
     depends_on:
       - prometheus
 
