@@ -21,11 +21,11 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools"
 )
 
-// Defaults for Config fields. Applied when the field is left at its zero
-// value (or, for AgentURL, when DefaultQueryOptions seeds the configoptional
-// default).
+// Defaults for Config fields, seeded by DefaultQueryOptions as the
+// configoptional default. AgentURL deliberately has none: it is what mounts
+// the chat gateway, and the ai block also carries mcp, so a block written to
+// enable only MCP must not also mount chat.
 const (
-	DefaultAgentURL                  = "ws://localhost:16688"
 	DefaultMaxRequestBodySize  int64 = 1 << 20 // 1 MiB
 	DefaultHealthCheckInterval       = 30 * time.Second
 	DefaultHealthCheckTimeout        = 2 * time.Second
@@ -48,7 +48,8 @@ type Config struct {
 	// AgentURL is the WebSocket endpoint of an ACP-compatible agent sidecar.
 	// For example, ws://localhost:16688
 	// See https://agentclientprotocol.com/
-	// Optional: leave empty (and set the mcp block) to expose the telemetry MCP
+	// Optional, with no default: the AI chat surface is mounted only when it is
+	// set. Leave it empty (and set the mcp block) to expose the telemetry MCP
 	// endpoint without the AI chat surface.
 	AgentURL string `mapstructure:"agent_url" valid:"optional"`
 	// AgentHeaders are extra HTTP headers sent on the agent WebSocket
@@ -325,10 +326,10 @@ func hostIP(ctx context.Context, host string) net.IP {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return net.IP(addr.AsSlice())
 	}
-	// "localhost" is the one name worth short-circuiting: it is the host in
-	// DefaultAgentURL, so resolving it would put a lookup on every default-config
-	// startup to learn what every resolver on every platform already agrees on. Any
-	// other name still goes to the resolver below.
+	// "localhost" is the one name worth short-circuiting: it is the host in the
+	// documented co-located agent_url, ws://localhost:16688, so resolving it would
+	// put a lookup on every such startup to learn what every resolver on every
+	// platform already agrees on. Any other name still goes to the resolver below.
 	if strings.EqualFold(host, "localhost") {
 		// A fresh value, not net.IPv6loopback: that is a mutable package var, and
 		// callers have no reason to be handed an alias of it.

@@ -20,11 +20,12 @@ import (
 )
 
 // validConfig returns an Config that passes Validate; tests mutate the
-// field they care about to exercise one rule at a time. The factory-default
-// values mirror what configoptional.Default(...) seeds at runtime.
+// field they care about to exercise one rule at a time. Apart from AgentURL,
+// which has no default and is set here to the documented co-located sidecar,
+// the values mirror what configoptional.Default(...) seeds at runtime.
 func validConfig() Config {
 	return Config{
-		AgentURL:            DefaultAgentURL,
+		AgentURL:            "ws://localhost:16688",
 		MaxRequestBodySize:  DefaultMaxRequestBodySize,
 		HealthCheckInterval: DefaultHealthCheckInterval,
 		HealthCheckTimeout:  DefaultHealthCheckTimeout,
@@ -289,9 +290,9 @@ func TestHostIPUsesFirstResolvedAddress(t *testing.T) {
 		"the first resolved address decides")
 }
 
-// TestHostIPSkipsResolverForLocalhost pins the fast path: ai.agent_url defaults to
-// ws://localhost:16688, so resolving it would put a lookup on every default-config
-// startup. A stub that fails the test if called proves it is never consulted.
+// TestHostIPSkipsResolverForLocalhost pins the fast path: the documented co-located
+// ai.agent_url is ws://localhost:16688, so resolving it would put a lookup on every
+// such startup. A stub that fails the test if called proves it is never consulted.
 func TestHostIPSkipsResolverForLocalhost(t *testing.T) {
 	restore := lookupIPAddr
 	t.Cleanup(func() { lookupIPAddr = restore })
