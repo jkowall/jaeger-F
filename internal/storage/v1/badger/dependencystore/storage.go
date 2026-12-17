@@ -73,8 +73,9 @@ func depMapToSlice(deps map[string]*model.DependencyLink) []model.DependencyLink
 // servicehops.DependencyGraphGate is disabled, and it is deleted when the gate
 // becomes Stable.
 func processTrace(deps map[string]*model.DependencyLink, trace *model.Trace) {
+	spanByID := spansByID(trace)
 	for _, s := range trace.Spans {
-		parentSpan := seekToSpan(trace, s.ParentSpanID())
+		parentSpan := spanByID[s.ParentSpanID()]
 		if parentSpan != nil {
 			if parentSpan.Process.ServiceName == s.Process.ServiceName {
 				continue
@@ -93,11 +94,13 @@ func processTrace(deps map[string]*model.DependencyLink, trace *model.Trace) {
 	}
 }
 
-func seekToSpan(trace *model.Trace, spanID model.SpanID) *model.Span {
+// spansByID maps each span id of the trace to the first span with that id.
+func spansByID(trace *model.Trace) map[model.SpanID]*model.Span {
+	spanByID := make(map[model.SpanID]*model.Span, len(trace.Spans))
 	for _, s := range trace.Spans {
-		if s.SpanID == spanID {
-			return s
+		if _, ok := spanByID[s.SpanID]; !ok {
+			spanByID[s.SpanID] = s
 		}
 	}
-	return nil
+	return spanByID
 }

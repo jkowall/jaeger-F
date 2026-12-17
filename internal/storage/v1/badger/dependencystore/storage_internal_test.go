@@ -11,7 +11,15 @@ import (
 	"github.com/jaegertracing/jaeger-idl/model/v1"
 )
 
-func TestSeekToSpan(t *testing.T) {
-	span := seekToSpan(&model.Trace{}, model.SpanID(uint64(1)))
-	assert.Nil(t, span)
+func TestSpansByID(t *testing.T) {
+	assert.Empty(t, spansByID(&model.Trace{}))
+
+	first := &model.Span{SpanID: model.SpanID(1), OperationName: "first"}
+	duplicate := &model.Span{SpanID: model.SpanID(1), OperationName: "duplicate"}
+	other := &model.Span{SpanID: model.SpanID(2)}
+	spanByID := spansByID(&model.Trace{Spans: []*model.Span{first, duplicate, other}})
+	assert.Len(t, spanByID, 2)
+	assert.Same(t, first, spanByID[model.SpanID(1)])
+	assert.Same(t, other, spanByID[model.SpanID(2)])
+	assert.Nil(t, spanByID[model.SpanID(3)])
 }
