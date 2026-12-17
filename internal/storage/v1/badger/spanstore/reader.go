@@ -560,20 +560,18 @@ func (r *TraceReader) scanIndexKeys(indexKeyValue []byte, plan *executionPlan) (
 
 // scanFunction compares the index name as well as the time range in the index key
 func scanFunction(it *badger.Iterator, indexPrefix []byte, timeBytesEnd []byte) bool {
-	if it.Valid() {
-		// We can't use the indexPrefix length, because we might have the same prefixValue for non-matching cases also
-		timestampStartIndex := len(it.Item().Key()) - (sizeOfTraceID + 8) // timestamp is stored with 8 bytes
-		timestamp := it.Item().Key()[timestampStartIndex : timestampStartIndex+8]
-		timestampInRange := bytes.Compare(timeBytesEnd, timestamp) <= 0
-
-		// Check length as well to prevent theoretical case where timestamp might match with wrong index key
-		if len(it.Item().Key()) != len(indexPrefix)+24 {
-			return false
-		}
-
-		return bytes.HasPrefix(it.Item().Key()[:timestampStartIndex], indexPrefix) && timestampInRange
+	if !it.Valid() {
+		return false
 	}
-	return false
+	key := it.Item().Key()
+	// The same database holds keys of other shapes (e.g. adaptive sampling keys), which the
+	// iterator can reach once it walks past the index; reject them before slicing.
+	if len(key) != len(indexPrefix)+sizeOfTraceID+8 || !bytes.HasPrefix(key, indexPrefix) {
+		return false
+	}
+	timestampStartIndex := len(indexPrefix)
+	timestamp := key[timestampStartIndex : timestampStartIndex+8]
+	return bytes.Compare(timeBytesEnd, timestamp) <= 0
 }
 
 // scanRangeIndex scans the time range for index keys matching the given prefix.
@@ -611,11 +609,14 @@ func (r *TraceReader) scanRangeIndex(plan *executionPlan, indexStartValue []byte
 
 // scanRangeFunction seeks until the index end has been reached
 func scanRangeFunction(it *badger.Iterator, indexEndValue []byte) bool {
-	if it.Valid() {
-		compareSlice := it.Item().Key()[:len(indexEndValue)]
-		return bytes.Compare(indexEndValue, compareSlice) >= 0
+	if !it.Valid() {
+		return false
 	}
-	return false
+	key := it.Item().Key()
+	if len(key) != len(indexEndValue)+sizeOfTraceID+8 || key[0] != indexEndValue[0] {
+		return false
+	}
+	return bytes.Compare(indexEndValue, key[:len(indexEndValue)]) >= 0
 }
 
 // preloadServices fills the cache with services after extracting from badger
