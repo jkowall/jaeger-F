@@ -6,22 +6,28 @@ services:
     image: docker.elastic.co/elasticsearch/elasticsearch:9.5.3@sha256:f456578fc2a620a8a4f4c21d070fff1f6070345adb2be5e5626b65be72aea350
     networks:
       - backend
+    # Generates the elastic user's password on first start; see the script.
+    entrypoint: [ "/bin/bash", "/usr/local/bin/elasticsearch-entrypoint.sh" ]
+    volumes:
+      - "./elasticsearch-entrypoint.sh:/usr/local/bin/elasticsearch-entrypoint.sh:ro"
+      - "elastic-secrets:/run/elastic-secrets"
     environment:
       - discovery.type=single-node
       - cluster.routing.allocation.disk.threshold_enabled=false
       - http.host=0.0.0.0
       - transport.host=127.0.0.1
-      - xpack.security.enabled=false  # Disable security features
-      - xpack.security.http.ssl.enabled=false  # Disable HTTPS
-      - action.destructive_requires_name=false
+      - xpack.security.enabled=true
+      # Plain HTTP is acceptable only because port 9200 is published on loopback alone;
+      # other machines cannot reach the cluster.
+      - xpack.security.http.ssl.enabled=false
       - xpack.monitoring.collection.enabled=false  # Disable monitoring features
       - ES_LOG_LEVEL=trace  # Set log level to capture all queries
       - logger.org.elasticsearch.index.search.slowlog=TRACE  # Log all slow queries
 
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
     healthcheck:
-      test: [ "CMD-SHELL", "curl -f http://localhost:9200 || exit 1" ]
+      test: [ "CMD-SHELL", "printf 'user = \"elastic:%s\"\\n' \"$$(cat /usr/share/elasticsearch/config/elastic_password)\" | curl -fsS -o /dev/null -K - http://localhost:9200 || exit 1" ]
       interval: 10s
       timeout: 10s
       retries: 30
@@ -35,6 +41,7 @@ services:
     volumes:
       - "./jaeger-ui.json:/etc/jaeger/jaeger-ui.json" # Do we need this for v2 ? Seems to be running without this.
       - "../../cmd/jaeger/config-spm-elasticsearch.yaml:/etc/jaeger/config.yml"
+      - "elastic-secrets:/run/elastic-secrets:ro"
     command: ["--config", "/etc/jaeger/config.yml"]
     environment:
       - SPANMETRICS_FLUSH_INTERVAL=${SPANMETRICS_FLUSH_INTERVAL:-60s}
@@ -64,3 +71,11 @@ networks:
 volumes:
   esdata:
     driver: local
+  # Owned by the Elasticsearch user (uid 1000) and readable by the Jaeger image's
+  # group (gid 10001); the setgid bit makes new files inherit that group.
+  elastic-secrets:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "uid=1000,gid=10001,mode=2750"

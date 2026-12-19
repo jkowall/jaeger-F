@@ -20,6 +20,11 @@ extensions:
         elasticsearch:
           server_urls:
             - http://elasticsearch:9200
+          auth:
+            basic:
+              username: elastic
+              # Written by docker-compose/monitor/elasticsearch-entrypoint.sh.
+              password_file: /run/elastic-secrets/elastic_password
     metric_backends:
       elasticsearch_trace_storage: *elasticsearch_config
 
