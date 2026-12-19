@@ -21,7 +21,16 @@ SCHEMA_SCRIPT=${SCHEMA_SCRIPT:-"/cassandra-schema/create.sh"}
 
 CQLSH_CMD="${CQLSH} ${CQLSH_SSL} ${CQLSH_HOST} ${CQLSH_PORT}"
 if [ ! -z "$PASSWORD" ]; then
-  CQLSH_CMD="${CQLSH_CMD} -u ${USER} -p ${PASSWORD}"
+  # Keep credentials off the cqlsh command line, which other local users can read.
+  # cqlsh ignores a credentials file readable by group or others. printf must stay
+  # a shell builtin so the values are never another process's arguments.
+  CREDENTIALS_DIR=$(umask 077 && mktemp -d) || { echo "Failed to create a directory for cqlsh credentials."; exit 1; }
+  trap 'rm -rf "${CREDENTIALS_DIR}"' EXIT
+  CREDENTIALS_FILE="${CREDENTIALS_DIR}/credentials"
+  # The username is read with interpolation, so a literal % must be doubled.
+  (umask 077 && printf '[plain_text_auth]\nusername = %s\npassword = %s\n' "${USER//%/%%}" "${PASSWORD}" > "${CREDENTIALS_FILE}") \
+    || { echo "Failed to write cqlsh credentials file."; exit 1; }
+  CQLSH_CMD="${CQLSH_CMD} --credentials ${CREDENTIALS_FILE}"
 fi
 
 total_wait=0
