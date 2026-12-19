@@ -5,6 +5,7 @@
         "regexp": {
           "tag.http@status_code": {
             "flags": "NONE",
+            "max_determinized_states": 100,
             "value": "(5[0-9][0-9])"
           }
         }
@@ -24,6 +25,7 @@
                   "regexp": {
                     "tags.value": {
                       "flags": "NONE",
+                      "max_determinized_states": 100,
                       "value": "(5[0-9][0-9])"
                     }
                   }

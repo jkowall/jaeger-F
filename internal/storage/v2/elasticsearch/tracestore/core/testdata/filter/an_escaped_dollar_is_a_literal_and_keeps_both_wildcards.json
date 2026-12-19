@@ -5,6 +5,7 @@
         "regexp": {
           "tag.http@route": {
             "flags": "NONE",
+            "max_determinized_states": 100,
             "value": ".*(GET$).*"
           }
         }
@@ -24,6 +25,7 @@
                   "regexp": {
                     "tags.value": {
                       "flags": "NONE",
+                      "max_determinized_states": 100,
                       "value": ".*(GET$).*"
                     }
                   }

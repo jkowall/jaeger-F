@@ -2068,11 +2068,10 @@ func TestSpanReader_buildTagQuery(t *testing.T) {
 		tagQuery := r.reader.buildTagQuery("bat.foo", "spook")
 		actual, err := tagQuery.Source()
 		require.NoError(t, err)
+		actualJSON, err := json.Marshal(actual)
+		require.NoError(t, err)
 
-		expected := make(map[string]any)
-		json.Unmarshal(inStr, &expected)
-
-		assert.EqualValues(t, expected, actual)
+		assert.JSONEq(t, string(inStr), string(actualJSON))
 	})
 }
 
@@ -2083,11 +2082,10 @@ func TestSpanReader_buildTagRegexQuery(t *testing.T) {
 		tagQuery := r.reader.buildTagQuery("bat.foo", "spo.*")
 		actual, err := tagQuery.Source()
 		require.NoError(t, err)
+		actualJSON, err := json.Marshal(actual)
+		require.NoError(t, err)
 
-		expected := make(map[string]any)
-		json.Unmarshal(inStr, &expected)
-
-		assert.EqualValues(t, expected, actual)
+		assert.JSONEq(t, string(inStr), string(actualJSON))
 	})
 }
 
@@ -2098,11 +2096,10 @@ func TestSpanReader_buildTagRegexEscapedQuery(t *testing.T) {
 		tagQuery := r.reader.buildTagQuery("bat.foo", "spo\\*")
 		actual, err := tagQuery.Source()
 		require.NoError(t, err)
+		actualJSON, err := json.Marshal(actual)
+		require.NoError(t, err)
 
-		expected := make(map[string]any)
-		json.Unmarshal(inStr, &expected)
-
-		assert.EqualValues(t, expected, actual)
+		assert.JSONEq(t, string(inStr), string(actualJSON))
 	})
 }
 

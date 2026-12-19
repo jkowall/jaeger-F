@@ -498,7 +498,53 @@ func validatePattern(pattern string) error {
 	if err != nil {
 		return fmt.Errorf("operator %q takes a pattern in RE2 syntax: %w", expression.OpRegex, err)
 	}
+	if err := CheckPatternCost(pattern, parsed); err != nil {
+		return err
+	}
 	return checkPortable(parsed)
+}
+
+// MaxPatternBytes is the longest pattern operator regex takes.
+const MaxPatternBytes = 256
+
+// MaxPatternRepeat is the largest count a counted repeat in a pattern may name.
+const MaxPatternRepeat = 32
+
+// CheckPatternCost refuses a pattern whose matching automaton a backend could not afford to
+// build. A backend that compiles patterns into an automaton, as Lucene does, expands a counted
+// repeat into that many copies of its operand and joins every copy of an operand that matches
+// the empty string to every copy after it, so a short pattern such as (a*){1000} costs the
+// backend far more than its length suggests. The pattern is held to MaxPatternBytes, a counted
+// repeat to MaxPatternRepeat, and no quantifier may apply to an operand that holds another one.
+// The refusal matches ErrFilterInvalid. parsed is pattern as syntax.Parse read it.
+func CheckPatternCost(pattern string, parsed *syntax.Regexp) error {
+	if len(pattern) > MaxPatternBytes {
+		return fmt.Errorf("%w: operator %q takes a pattern of at most %d bytes, got %d",
+			ErrFilterInvalid, expression.OpRegex, MaxPatternBytes, len(pattern))
+	}
+	return checkRepeatCost(parsed, false)
+}
+
+func checkRepeatCost(re *syntax.Regexp, repeated bool) error {
+	switch re.Op {
+	case syntax.OpStar, syntax.OpPlus, syntax.OpQuest, syntax.OpRepeat:
+		if repeated {
+			return fmt.Errorf("%w: operator %q cannot repeat a part of the pattern that already repeats",
+				ErrFilterInvalid, expression.OpRegex)
+		}
+		if re.Op == syntax.OpRepeat && (re.Min > MaxPatternRepeat || re.Max > MaxPatternRepeat) {
+			return fmt.Errorf("%w: operator %q repeats a part of the pattern at most %d times",
+				ErrFilterInvalid, expression.OpRegex, MaxPatternRepeat)
+		}
+		repeated = true
+	default:
+	}
+	for _, sub := range re.Sub {
+		if err := checkRepeatCost(sub, repeated); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // checkPortable refuses the constructs that not every backend can evaluate, so that no pattern is

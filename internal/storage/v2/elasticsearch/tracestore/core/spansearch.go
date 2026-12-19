@@ -85,6 +85,9 @@ func (s *SpanReader) FindSpans(ctx context.Context, query dbmodel.SpanQueryParam
 	if err != nil {
 		s.logger.Info("es span search failed", zap.Error(err))
 		logErrorToSpan(span, err)
+		if isPatternTooComplexError(err) {
+			return dbmodel.SpanPage{}, errPatternTooComplex
+		}
 		if s.spanSearchTieBreakByID && strings.Contains(err.Error(), idFieldDataSetting) {
 			return dbmodel.SpanPage{}, fmt.Errorf(
 				"span search sorts on the document _id (span_search_tie_break_by_id is on), which this cluster forbids: "+
