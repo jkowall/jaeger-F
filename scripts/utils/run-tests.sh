@@ -16,6 +16,7 @@ TEST_FILES=(
     "$REPO_ROOT/scripts/ai-sidecar/goose/goose-without-extensions.test.sh"
     "$REPO_ROOT/examples/hotrod/kubernetes/deploy.test.sh"
     "$REPO_ROOT/internal/storage/v1/cassandra/schema/create.test.sh"
+    "$REPO_ROOT/internal/storage/v1/cassandra/schema/docker.test.sh"
 )
 
 run_test_file() {
