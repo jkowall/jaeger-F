@@ -141,13 +141,13 @@ func TestOperationNamesStorageWrite(t *testing.T) {
 					OperationName: "operation-d",
 				})
 				require.EqualError(t, err,
-					"failed to Exec query 'select from "+
+					"failed to Exec query on table "+
 						schemas[test.schemaVersion].tableName+
-						"': exec error")
+						": exec error")
 				assert.Equal(t, map[string]string{
 					"level": "error",
 					"msg":   "Failed to exec query",
-					"query": "select from " + schemas[test.schemaVersion].tableName,
+					"table": schemas[test.schemaVersion].tableName,
 					"error": "exec error",
 				}, s.logBuffer.JSONLine(0))
 
@@ -195,7 +195,7 @@ func TestOperationNamesStorageWriteRetriesAfterError(t *testing.T) {
 			OperationName: "Operation-b",
 		}
 		err := s.storage.Write(operation)
-		require.EqualError(t, err, "failed to Exec query 'select from "+tableName+"': exec error")
+		require.EqualError(t, err, "failed to Exec query on table "+tableName+": exec error")
 
 		// the failed insert must not stay in the write cache
 		err = s.storage.Write(operation)

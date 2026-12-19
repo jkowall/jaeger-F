@@ -65,11 +65,11 @@ func TestServiceNamesStorageWrite(t *testing.T) {
 				err := s.storage.Write("service-a")
 				require.NoError(t, err)
 				err = s.storage.Write("service-b")
-				require.EqualError(t, err, "failed to Exec query 'select from service_names': exec error")
+				require.EqualError(t, err, "failed to Exec query on table service_names: exec error")
 				assert.Equal(t, map[string]string{
 					"level": "error",
 					"msg":   "Failed to exec query",
-					"query": "select from service_names",
+					"table": "service_names",
 					"error": "exec error",
 				}, s.logBuffer.JSONLine(0))
 
@@ -107,7 +107,7 @@ func TestServiceNamesStorageWriteRetriesAfterError(t *testing.T) {
 		s.session.On("Query", mock.AnythingOfType("string")).Return(query)
 
 		err := s.storage.Write("service-a")
-		require.EqualError(t, err, "failed to Exec query 'select from service_names': exec error")
+		require.EqualError(t, err, "failed to Exec query on table service_names: exec error")
 
 		// the failed insert must not stay in the write cache
 		err = s.storage.Write("service-a")

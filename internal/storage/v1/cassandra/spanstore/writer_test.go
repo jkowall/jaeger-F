@@ -111,10 +111,10 @@ func TestSpanWriter(t *testing.T) {
 		{
 			caption:        "main query error",
 			mainQueryError: errors.New("main query error"),
-			expectedError:  "Failed to insert span: failed to Exec query 'select from traces': main query error",
+			expectedError:  "Failed to insert span: failed to Exec query on table traces: main query error",
 			expectedLogs: []string{
 				`"msg":"Failed to exec query"`,
-				`"query":"select from traces"`,
+				`"table":"traces"`,
 				`"error":"main query error"`,
 				"Failed to insert span",
 				`"trace_id":"0000000000000001"`,
@@ -124,14 +124,14 @@ func TestSpanWriter(t *testing.T) {
 		{
 			caption:        "tags query error",
 			tagsQueryError: errors.New("tags query error"),
-			expectedError:  "Failed to index tags: Failed to index tag: failed to Exec query 'select from tags': tags query error",
+			expectedError:  "Failed to index tags: Failed to index tag: failed to Exec query on table tag_index: tags query error",
 			expectedLogs: []string{
 				`"msg":"Failed to exec query"`,
-				`"query":"select from tags"`,
+				`"table":"tag_index"`,
 				`"error":"tags query error"`,
 				"Failed to index tags",
-				`"tag_key":"x"`,
-				`"tag_value":"y"`,
+				`"trace_id":"0000000000000001"`,
+				`"span_id":0`,
 			},
 		},
 		{
@@ -145,30 +145,30 @@ func TestSpanWriter(t *testing.T) {
 		{
 			caption:               "add span to service name index",
 			serviceNameQueryError: errors.New("serviceNameQueryError"),
-			expectedError:         "Failed to index service name: failed to Exec query 'select from service_name_index': serviceNameQueryError",
+			expectedError:         "Failed to index service name: failed to Exec query on table service_name_index: serviceNameQueryError",
 			expectedLogs: []string{
 				`"msg":"Failed to exec query"`,
-				`"query":"select from service_name_index"`,
+				`"table":"service_name_index"`,
 				`"error":"serviceNameQueryError"`,
 			},
 		},
 		{
 			caption:                        "add span to operation name index",
 			serviceOperationNameQueryError: errors.New("serviceOperationNameQueryError"),
-			expectedError:                  "Failed to index operation name: failed to Exec query 'select from service_operation_index': serviceOperationNameQueryError",
+			expectedError:                  "Failed to index operation name: failed to Exec query on table service_operation_index: serviceOperationNameQueryError",
 			expectedLogs: []string{
 				`"msg":"Failed to exec query"`,
-				`"query":"select from service_operation_index"`,
+				`"table":"service_operation_index"`,
 				`"error":"serviceOperationNameQueryError"`,
 			},
 		},
 		{
 			caption:                       "add duration with no operation name",
 			durationNoOperationQueryError: errors.New("durationNoOperationError"),
-			expectedError:                 "Failed to index duration: failed to Exec query 'select from duration_index': durationNoOperationError",
+			expectedError:                 "Failed to index duration: failed to Exec query on table duration_index: durationNoOperationError",
 			expectedLogs: []string{
 				`"msg":"Failed to exec query"`,
-				`"query":"select from duration_index"`,
+				`"table":"duration_index"`,
 				`"error":"durationNoOperationError"`,
 			},
 		},
@@ -240,6 +240,11 @@ func TestSpanWriter(t *testing.T) {
 				}
 				for _, expectedLog := range testCase.expectedLogs {
 					assert.Contains(t, w.logBuffer.String(), expectedLog)
+				}
+				assert.NotContains(t, w.logBuffer.String(), "select from")
+				assert.NotContains(t, w.logBuffer.String(), "tag_value")
+				if err != nil {
+					assert.NotContains(t, err.Error(), "select from")
 				}
 				if len(testCase.expectedLogs) == 0 {
 					assert.Empty(t, w.logBuffer.String())
