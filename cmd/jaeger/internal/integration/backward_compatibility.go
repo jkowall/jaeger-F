@@ -38,6 +38,10 @@ type compatScenario struct {
 	OldEnv       map[string]string
 	NewEnv       map[string]string
 	Capabilities capabilities.Capabilities
+	// OldConfig, when set, derives the configuration file the earlier binary runs from that
+	// revision's copy and returns its path, for a setting that copy fixes and the backend under
+	// test no longer accepts.
+	OldConfig func(t *testing.T, path string) string
 }
 
 // runBackwardCompatibilityTests writes the corpus with a Jaeger built from an earlier revision,
@@ -82,6 +86,9 @@ func runBackwardCompatibilityTests(t *testing.T, storage string, suite E2EStorag
 				// without the storage cleaner, which belongs to the jaeger-e2e harness binary rather
 				// than to ./cmd/jaeger.
 				writePhase.ConfigFile = filepath.Join(oldConfigDir, filepath.Base(suite.ConfigFile))
+				if scenario.OldConfig != nil {
+					writePhase.ConfigFile = scenario.OldConfig(t, writePhase.ConfigFile)
+				}
 				writePhase.FeatureGates = scenario.OldGates
 				writePhase.EnvVarOverrides = scenario.OldEnv
 				writePhase.Capabilities = scenario.Capabilities

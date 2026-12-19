@@ -12,8 +12,28 @@ container_name="clickhouse"
 
 setup_clickhouse() {
     echo "Starting ClickHouse with $compose_file"
+    # The compose file commits no password, so each run gets its own. Tracing is off while it is
+    # set, so that the value stays out of the log.
+    set +x
+    if [[ -z "${CLICKHOUSE_PASSWORD:-}" ]]; then
+        CLICKHOUSE_PASSWORD="$(openssl rand -hex 24)"
+    fi
+    export CLICKHOUSE_PASSWORD
+    set -x
     bash scripts/utils/retry.sh docker compose -f "$compose_file" pull
     docker compose -f "$compose_file" up -d
+}
+
+# The compose file publishes no port on the host, so the tests connect to the container's address
+# on its compose network, which the host can route to.
+export_clickhouse_address() {
+    local ip
+    ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${container_name}")
+    if [[ -z "${ip}" ]]; then
+        echo "❌ ERROR: could not determine the address of $container_name"
+        exit 1
+    fi
+    export CLICKHOUSE_ADDRESS="${ip}:9000"
 }
 
 healthcheck_clickhouse() {
@@ -57,6 +77,7 @@ run_integration_test() {
     setup_clickhouse
     trap teardown_clickhouse EXIT
     healthcheck_clickhouse
+    export_clickhouse_address
     if [[ "${storage_test}" == "e2e" ]]; then
         STORAGE=clickhouse make jaeger-v2-storage-integration-test
     elif [[ "${storage_test}" == "compat" ]]; then

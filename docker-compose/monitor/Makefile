@@ -32,10 +32,13 @@ opensearch: export JAEGER_VERSION = dev
 opensearch:
 	docker compose -f docker-compose-opensearch.yml up $(DOCKER_COMPOSE_ARGS)
 
+# The compose file commits no ClickHouse password, so each stack gets its own unless
+# CLICKHOUSE_PASSWORD is already set.
 .PHONY: clickhouse
 clickhouse: export JAEGER_VERSION = dev
 clickhouse:
-	docker compose -f docker-compose-clickhouse.yml up $(DOCKER_COMPOSE_ARGS)
+	CLICKHOUSE_PASSWORD="$${CLICKHOUSE_PASSWORD:-$$(openssl rand -hex 24)}" \
+		docker compose -f docker-compose-clickhouse.yml up $(DOCKER_COMPOSE_ARGS)
 
 .PHONY: clean-jaeger
 clean-jaeger:

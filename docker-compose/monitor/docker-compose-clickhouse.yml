@@ -6,13 +6,12 @@ services:
     image: clickhouse/clickhouse-server:26.8.52@sha256:5304fbd26be42d54d18413cb4f15c30c11cbd5e400e9ecb26f8f3c68502a855a
     networks:
       - backend
+    # `make clickhouse` generates the password for each stack unless CLICKHOUSE_PASSWORD is set.
+    # Only Jaeger, on the backend network, connects to the server, so no port is published.
     environment:
       - CLICKHOUSE_USER=default
-      - CLICKHOUSE_PASSWORD=password
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD}
       - CLICKHOUSE_DB=jaeger
-    ports:
-      - "8123:8123"
-      - "9000:9000"
     healthcheck:
       test: ["CMD", "clickhouse-client", "--query=SELECT 1"]
       interval: 10s
@@ -24,6 +23,8 @@ services:
       backend:
         aliases: [ spm_metrics_source ]
     image: jaegertracing/jaeger:${JAEGER_VERSION:-latest}
+    environment:
+      - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD}
     volumes:
       - "./jaeger-ui.json:/etc/jaeger/jaeger-ui.json"
       - "../../cmd/jaeger/config-spm-clickhouse.yaml:/etc/jaeger/config.yml"

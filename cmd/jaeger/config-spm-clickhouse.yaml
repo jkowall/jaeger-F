@@ -24,7 +24,7 @@ extensions:
           auth:
             basic:
               username: default
-              password: password
+              password: ${CLICKHOUSE_PASSWORD}
           create_schema: true
           table_engine:
             merge_tree: {}
