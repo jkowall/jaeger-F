@@ -7,6 +7,28 @@
 # which can be stale in your local repository. In case of issues try running
 # against the actual Jaeger version like JAEGER_VERSION=1.59.0.
 
+# Scylla requires a password. Set SCYLLA_PASSWORD before running docker compose.
+
+x-scylla-auth:
+  # Scylla creates the superuser named in scylla.yaml instead of its default
+  # superuser. It applies the password only while that role has none, so a
+  # changed SCYLLA_PASSWORD does not affect an existing data directory. The
+  # password is hashed from stdin so it is not stored in scylla.yaml in clear
+  # text.
+  entrypoint: &scylla-entrypoint
+    - /bin/sh
+    - -c
+    - |
+      set -eu
+      hash=$$(printf '%s' "$$SCYLLA_PASSWORD" | openssl passwd -6 -stdin)
+      sed -i '/^auth_superuser_/d' /etc/scylla/scylla.yaml
+      printf "auth_superuser_name: '%s'\nauth_superuser_salted_password: '%s'\n" "$$SCYLLA_USERNAME" "$$hash" >> /etc/scylla/scylla.yaml
+      exec /docker-entrypoint.py "$$@"
+    - scylla-entrypoint
+  environment: &scylla-environment
+    SCYLLA_USERNAME: jaeger
+    SCYLLA_PASSWORD: ${SCYLLA_PASSWORD:?set SCYLLA_PASSWORD to the password for the Scylla superuser}
+
 networks:
   jaeger-scylladb:
 
@@ -20,6 +42,8 @@ services:
       - "--config=/etc/jaeger/config.yaml"
     environment:
       - CASSANDRA_CONTACT_POINTS=scylladb:9042
+      - CASSANDRA_USERNAME=jaeger
+      - CASSANDRA_PASSWORD=${SCYLLA_PASSWORD:?set SCYLLA_PASSWORD to the password for the Scylla superuser}
     ports:
       - 16686:16686
       - 16687:16687
@@ -36,6 +60,8 @@ services:
       CASSANDRA_PROTOCOL_VERSION: 4
       CASSANDRA_VERSION: 4
       CQLSH_HOST: scylladb
+      CASSANDRA_USERNAME: jaeger
+      CASSANDRA_PASSWORD: ${SCYLLA_PASSWORD:?set SCYLLA_PASSWORD to the password for the Scylla superuser}
       DATACENTER: test
       MODE: test
     networks:
@@ -47,14 +73,17 @@ services:
   scylladb:
     restart: always
     image: scylladb/scylla:5.4.7@sha256:d73f652cbce3622827eeff35a650936d70b2bf2939ea5dd6b7e6c3e8944537fe
-    ports:
-      - 9042:9042
+    entrypoint: *scylla-entrypoint
+    command:
+      - --authenticator=PasswordAuthenticator
+      - --authorizer=CassandraAuthorizer
+    environment: *scylla-environment
     volumes:
       - .docker/scylladb/1:/var/lib/scylla
     networks:
       - jaeger-scylladb
     healthcheck:
-      test: ["CMD", "cqlsh", "-e", "describe keyspaces"]
+      test: ["CMD-SHELL", "cqlsh -u \"$$SCYLLA_USERNAME\" -p \"$$SCYLLA_PASSWORD\" -e 'describe keyspaces'"]
       interval: 1s
       retries: 120
       timeout: 1s
@@ -62,7 +91,12 @@ services:
   scylladb2:
     restart: always
     image: scylladb/scylla:5.4.7@sha256:d73f652cbce3622827eeff35a650936d70b2bf2939ea5dd6b7e6c3e8944537fe
-    command: --seeds=scylladb
+    entrypoint: *scylla-entrypoint
+    command:
+      - --seeds=scylladb
+      - --authenticator=PasswordAuthenticator
+      - --authorizer=CassandraAuthorizer
+    environment: *scylla-environment
     volumes:
       - .docker/scylladb/2:/var/lib/scylla
     networks:
@@ -71,7 +105,12 @@ services:
   scylladb3:
     restart: always
     image: scylladb/scylla:5.4.7@sha256:d73f652cbce3622827eeff35a650936d70b2bf2939ea5dd6b7e6c3e8944537fe
-    command: --seeds=scylladb
+    entrypoint: *scylla-entrypoint
+    command:
+      - --seeds=scylladb
+      - --authenticator=PasswordAuthenticator
+      - --authorizer=CassandraAuthorizer
+    environment: *scylla-environment
     volumes:
       - .docker/scylladb/3:/var/lib/scylla
     networks:
