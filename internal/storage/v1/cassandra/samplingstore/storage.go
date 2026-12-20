@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,10 +29,18 @@ const (
 	constBucket    = 1
 	constBucketStr = `1`
 
-	insertThroughput       = `INSERT INTO operation_throughput(bucket, ts, throughput) VALUES (?, ?, ?)`
+	insertThroughput       = `INSERT INTO operation_throughput(bucket, ts, throughput) VALUES (?, ?, ?) USING TTL %d`
 	getThroughput          = `SELECT throughput FROM operation_throughput WHERE bucket IN ` + buckets + ` AND ts > ? AND ts <= ?`
-	insertProbabilities    = `INSERT INTO sampling_probabilities(bucket, ts, hostname, probabilities) VALUES (?, ?, ?, ?)`
+	insertProbabilities    = `INSERT INTO sampling_probabilities(bucket, ts, hostname, probabilities) VALUES (?, ?, ?, ?) USING TTL %d`
 	getLatestProbabilities = `SELECT probabilities FROM sampling_probabilities WHERE bucket = ` + constBucketStr + ` LIMIT 1`
+
+	// defaultTTL matches the default trace_ttl of the Cassandra schema.
+	defaultTTL = 48 * time.Hour
+
+	// maxSnapshotEntries bounds the number of service/operation rows written to, or read
+	// from, a single throughput or probabilities snapshot. Service and operation names
+	// come from incoming spans, so without a bound a snapshot grows with every new name.
+	maxSnapshotEntries = 10000
 )
 
 // probabilityAndQPS contains the sampling probability and measured qps for an operation.
@@ -51,27 +60,57 @@ type samplingStoreMetrics struct {
 
 // SamplingStore handles all insertions and queries for sampling data to and from Cassandra
 type SamplingStore struct {
-	session cassandra.Session
-	metrics samplingStoreMetrics
-	logger  *zap.Logger
+	session                 cassandra.Session
+	metrics                 samplingStoreMetrics
+	logger                  *zap.Logger
+	insertThroughputStmt    string
+	insertProbabilitiesStmt string
+}
+
+// Option configures a SamplingStore.
+type Option func(*options)
+
+type options struct {
+	ttl time.Duration
+}
+
+// WithTTL sets the time-to-live of the snapshots the store writes.
+// Values below one second are ignored and the default TTL is used.
+func WithTTL(ttl time.Duration) Option {
+	return func(o *options) {
+		if ttl >= time.Second {
+			o.ttl = ttl
+		}
+	}
 }
 
 // New creates a new cassandra sampling store.
-func New(session cassandra.Session, factory metrics.Factory, logger *zap.Logger) *SamplingStore {
+func New(session cassandra.Session, factory metrics.Factory, logger *zap.Logger, opts ...Option) *SamplingStore {
+	o := options{ttl: defaultTTL}
+	for _, opt := range opts {
+		opt(&o)
+	}
+	ttlSeconds := int64(o.ttl / time.Second)
 	return &SamplingStore{
 		session: session,
 		metrics: samplingStoreMetrics{
 			operationThroughput: casmetrics.NewTable(factory, "operation_throughput"),
 			probabilities:       casmetrics.NewTable(factory, "probabilities"),
 		},
-		logger: logger,
+		logger:                  logger,
+		insertThroughputStmt:    fmt.Sprintf(insertThroughput, ttlSeconds),
+		insertProbabilitiesStmt: fmt.Sprintf(insertProbabilities, ttlSeconds),
 	}
 }
 
 // InsertThroughput implements samplingstore.Writer#InsertThroughput.
 func (s *SamplingStore) InsertThroughput(throughput []*model.Throughput) error {
+	if len(throughput) > maxSnapshotEntries {
+		s.logger.Warn("throughput snapshot truncated to the busiest operations",
+			zap.Int("operations", len(throughput)), zap.Int("limit", maxSnapshotEntries))
+	}
 	throughputStr := throughputToString(throughput)
-	query := s.session.Query(insertThroughput, generateRandomBucket(), gocql.TimeUUID(), throughputStr)
+	query := s.session.Query(s.insertThroughputStmt, generateRandomBucket(), gocql.TimeUUID(), throughputStr)
 	return s.metrics.operationThroughput.Exec(query, s.logger)
 }
 
@@ -96,8 +135,12 @@ func (s *SamplingStore) InsertProbabilitiesAndQPS(
 	probabilities model.ServiceOperationProbabilities,
 	qps model.ServiceOperationQPS,
 ) error {
+	if n := countOperations(probabilities); n > maxSnapshotEntries {
+		s.logger.Warn("probabilities snapshot truncated to the busiest operations",
+			zap.Int("operations", n), zap.Int("limit", maxSnapshotEntries))
+	}
 	probabilitiesAndQPSStr := probabilitiesAndQPSToString(probabilities, qps)
-	query := s.session.Query(insertProbabilities, constBucket, gocql.TimeUUID(), hostname, probabilitiesAndQPSStr)
+	query := s.session.Query(s.insertProbabilitiesStmt, constBucket, gocql.TimeUUID(), hostname, probabilitiesAndQPSStr)
 	return s.metrics.probabilities.Exec(query, s.logger)
 }
 
@@ -118,23 +161,63 @@ func generateRandomBucket() int64 {
 	return time.Now().UnixNano() % 10
 }
 
+func countOperations(probabilities model.ServiceOperationProbabilities) int {
+	n := 0
+	for _, opProbabilities := range probabilities {
+		n += len(opProbabilities)
+	}
+	return n
+}
+
+type probabilityEntry struct {
+	service     string
+	operation   string
+	probability float64
+	qps         float64
+}
+
+// probabilitiesAndQPSToString serializes at most maxSnapshotEntries operations,
+// keeping those with the highest QPS.
 func probabilitiesAndQPSToString(probabilities model.ServiceOperationProbabilities, qps model.ServiceOperationQPS) string {
-	var buf bytes.Buffer
-	writer := csv.NewWriter(&buf)
+	entries := make([]probabilityEntry, 0, countOperations(probabilities))
 	for svc, opProbabilities := range probabilities {
 		for op, probability := range opProbabilities {
 			opQPS := 0.0
 			if _, ok := qps[svc]; ok {
 				opQPS = qps[svc][op]
 			}
-			_ = writer.Write([]string{
-				svc, op, strconv.FormatFloat(probability, 'f', -1, 64),
-				strconv.FormatFloat(opQPS, 'f', -1, 64),
-			})
+			entries = append(entries, probabilityEntry{service: svc, operation: op, probability: probability, qps: opQPS})
 		}
+	}
+	if len(entries) > maxSnapshotEntries {
+		slices.SortFunc(entries, func(a, b probabilityEntry) int {
+			switch {
+			case a.qps > b.qps:
+				return -1
+			case a.qps < b.qps:
+				return 1
+			}
+			return compareNames(a.service, a.operation, b.service, b.operation)
+		})
+		entries = entries[:maxSnapshotEntries]
+	}
+	var buf bytes.Buffer
+	writer := csv.NewWriter(&buf)
+	for _, e := range entries {
+		_ = writer.Write([]string{
+			e.service, e.operation, strconv.FormatFloat(e.probability, 'f', -1, 64),
+			strconv.FormatFloat(e.qps, 'f', -1, 64),
+		})
 	}
 	writer.Flush()
 	return buf.String()
+}
+
+func compareNames(svcA, opA, svcB, opB string) int {
+	if c := strings.Compare(svcA, svcB); c != 0 {
+		return c
+	}
+	return strings.Compare(opA, opB)
 }
 
 func (s *SamplingStore) stringToProbabilitiesAndQPS(probabilitiesAndQPSStr string) serviceOperationData {
@@ -151,7 +234,22 @@ func (s *SamplingStore) stringToProbabilities(probabilitiesStr string) model.Ser
 	return probabilities
 }
 
+// throughputToString serializes at most maxSnapshotEntries operations,
+// keeping those with the highest count.
 func throughputToString(throughput []*model.Throughput) string {
+	if len(throughput) > maxSnapshotEntries {
+		throughput = slices.Clone(throughput)
+		slices.SortFunc(throughput, func(a, b *model.Throughput) int {
+			switch {
+			case a.Count > b.Count:
+				return -1
+			case a.Count < b.Count:
+				return 1
+			}
+			return compareNames(a.Service, a.Operation, b.Service, b.Operation)
+		})
+		throughput = throughput[:maxSnapshotEntries]
+	}
 	var buf bytes.Buffer
 	writer := csv.NewWriter(&buf)
 	for _, t := range throughput {
@@ -245,7 +343,11 @@ func parseProbabilitiesSet(probabilitiesStr string) map[string]struct{} {
 
 func (s *SamplingStore) parseString(str string, numColumns int, appendFunc func(csvFields []string)) {
 	reader := csv.NewReader(strings.NewReader(str))
-	for {
+	for parsed := 0; ; parsed++ {
+		if parsed == maxSnapshotEntries {
+			s.logger.Warn("snapshot has more entries than the limit, ignoring the rest", zap.Int("limit", maxSnapshotEntries))
+			break
+		}
 		csvFields, err := reader.Read()
 		if errors.Is(err, io.EOF) {
 			break
