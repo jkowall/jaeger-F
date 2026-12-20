@@ -85,6 +85,7 @@ type SpanWriter struct {
 	session              cassandra.Session
 	serviceNamesWriter   serviceNamesWriter
 	operationNamesWriter operationNamesWriter
+	catalogLimiter       *catalogLimiter
 	writerMetrics        spanWriterMetrics
 	logger               *zap.Logger
 	tagIndexSkipped      metrics.Counter
@@ -112,6 +113,7 @@ func NewSpanWriter(
 		session:              session,
 		serviceNamesWriter:   serviceNamesStorage.Write,
 		operationNamesWriter: operationNamesStorage.Write,
+		catalogLimiter:       newCatalogLimiter(writeCacheTTL),
 		writerMetrics: spanWriterMetrics{
 			traces:                casmetrics.NewTable(metricsFactory, "traces"),
 			tagIndex:              casmetrics.NewTable(metricsFactory, "tag_index"),
@@ -135,6 +137,12 @@ func (s *SpanWriter) Close() error {
 
 // WriteSpan saves the span into Cassandra
 func (s *SpanWriter) WriteSpan(ds *dbmodel.Span) error {
+	// Checked before any insert so a refused span leaves no partial writes.
+	if s.storageMode&indexFlag == indexFlag {
+		if err := s.catalogLimiter.admit(catalogOperation(ds)); err != nil {
+			return fmt.Errorf("span not written: %w", err)
+		}
+	}
 	if s.storageMode&storeFlag == storeFlag {
 		if err := s.writeSpanToDB(ds); err != nil {
 			return err
@@ -170,13 +178,16 @@ func (s *SpanWriter) writeSpanToDB(ds *dbmodel.Span) error {
 	return nil
 }
 
-func (s *SpanWriter) writeIndexes(ds *dbmodel.Span) error {
-	spanKind := dbmodel.GetSpanKind(ds) // if not found it returns ""
-	err := s.saveServiceNameAndOperationName(dbmodel.Operation{
+func catalogOperation(ds *dbmodel.Span) dbmodel.Operation {
+	return dbmodel.Operation{
 		ServiceName:   ds.ServiceName,
-		SpanKind:      string(spanKind),
+		SpanKind:      string(dbmodel.GetSpanKind(ds)), // if not found it returns ""
 		OperationName: ds.OperationName,
-	})
+	}
+}
+
+func (s *SpanWriter) writeIndexes(ds *dbmodel.Span) error {
+	err := s.saveServiceNameAndOperationName(catalogOperation(ds))
 	if err != nil {
 		// should this be a soft failure?
 		return s.logError(ds, err, "Failed to insert service name and operation name", s.logger)
