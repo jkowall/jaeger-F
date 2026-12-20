@@ -146,6 +146,9 @@ func rowsToMetricFamily(rows driver.Rows, name, desc string, groupByOperation bo
 		key := metricsKey{ServiceName: row.ServiceName}
 		if groupByOperation {
 			key.Operation = row.Operation
+			if _, seen := grouped[key]; !seen && len(grouped) >= sql.MaxOperationSeries {
+				return nil, fmt.Errorf("metrics query returned more than %d operation series", sql.MaxOperationSeries)
+			}
 		}
 		grouped[key] = append(grouped[key], row.toMetricPoint())
 	}
