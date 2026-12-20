@@ -29,7 +29,7 @@ func TestBindFlags(t *testing.T) {
 		"--timeout=150",
 		"--index-date-separator=@",
 		"--es.username=admin",
-		"--es.password=admin",
+		"--es.password-file=/etc/es-password",
 	})
 	require.NoError(t, err)
 
@@ -40,7 +40,7 @@ func TestBindFlags(t *testing.T) {
 	assert.Equal(t, 150, c.MasterNodeTimeoutSeconds)
 	assert.Equal(t, "@", c.IndexDateSeparator)
 	assert.Equal(t, "admin", c.Username)
-	assert.Equal(t, "admin", c.Password)
+	assert.Equal(t, "/etc/es-password", c.PasswordFilePath)
 }
 
 func TestInitFromViper_IndexPrefix(t *testing.T) {
@@ -122,9 +122,9 @@ func TestInitFromViper_TLSError(t *testing.T) {
 
 func TestInitFromViper_MultipleAuthMethods(t *testing.T) {
 	tests := map[string][]string{
-		"basic and bearer":   {"--es.username=u", "--es.password=p", "--es.token-file=/token"},
+		"basic and bearer":   {"--es.username=u", "--es.password-file=/password", "--es.token-file=/token"},
 		"bearer and api key": {"--es.token-file=/token", "--es.api-key-file=/apikey"},
-		"all three":          {"--es.username=u", "--es.password=p", "--es.token-file=/token", "--es.api-key-file=/apikey"},
+		"all three":          {"--es.username=u", "--es.password-file=/password", "--es.token-file=/token", "--es.api-key-file=/apikey"},
 	}
 	for name, args := range tests {
 		t.Run(name, func(t *testing.T) {
