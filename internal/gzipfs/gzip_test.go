@@ -6,8 +6,10 @@ package gzipfs
 
 import (
 	"embed"
+	"fmt"
 	"io"
 	"io/fs"
+	"sync"
 	"testing"
 	"time"
 
@@ -139,6 +141,68 @@ func TestFileRead(t *testing.T) {
 	n, err := f.Read(buf)
 	require.NoError(t, err)
 	assert.Equal(t, 5, n)
+}
+
+func openContent(t *testing.T, fsys fs.FS, path string) []byte {
+	t.Helper()
+	f, err := fsys.Open(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { f.Close() })
+	gf, ok := f.(*file)
+	require.True(t, ok)
+	return gf.content
+}
+
+func TestDecompressedContentSharedAcrossOpens(t *testing.T) {
+	fsys := New(EmbedFS)
+
+	first := openContent(t, fsys, "testdata/foobaz")
+	second := openContent(t, fsys, "testdata/foobaz")
+	require.Equal(t, "hello world", string(first))
+	assert.Same(t, &first[0], &second[0], "each open must reuse the same decompressed buffer")
+}
+
+func TestConcurrentOpensShareDecompressedContent(t *testing.T) {
+	fsys := New(EmbedFS)
+
+	const n = 16
+	files := make([]fs.File, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Go(func() {
+			files[i], errs[i] = fsys.Open("testdata/foobaz")
+		})
+	}
+	wg.Wait()
+
+	for i := 0; i < n; i++ {
+		require.NoError(t, errs[i])
+		t.Cleanup(func() { files[i].Close() })
+		assert.Same(t, &files[0].(*file).content[0], &files[i].(*file).content[0])
+	}
+}
+
+func TestMissingFilesAreNotCached(t *testing.T) {
+	fsys := New(EmbedFS).(fileSystem)
+
+	for i := 0; i < 10; i++ {
+		_, err := fsys.Open(fmt.Sprintf("testdata/missing-%d", i))
+		require.ErrorIs(t, err, fs.ErrNotExist)
+	}
+	fsys.cache.Range(func(key, _ any) bool {
+		t.Errorf("unexpected cache entry %v", key)
+		return true
+	})
+}
+
+func TestDecompressionErrorIsNotCached(t *testing.T) {
+	fsys := New(EmbedFS)
+
+	for i := 0; i < 2; i++ {
+		_, err := fsys.Open("testdata/foobaz_truncated")
+		require.ErrorContains(t, err, "unexpected EOF")
+	}
 }
 
 func TestMain(m *testing.M) {

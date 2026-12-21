@@ -8,6 +8,7 @@ import (
 	"compress/gzip"
 	"io"
 	"io/fs"
+	"sync"
 	"time"
 )
 
@@ -22,10 +23,6 @@ type file struct {
 type fileInfo struct {
 	info fs.FileInfo
 	size int64
-}
-
-type fileSystem struct {
-	fs fs.FS
 }
 
 func (f file) Stat() (fs.FileInfo, error) {
@@ -73,8 +70,44 @@ func (fileInfo) Sys() any { return nil }
 
 // New wraps underlying fs that is expected to contain gzipped files
 // and presents an unzipped view of it.
+//
+// The underlying fs must be immutable (e.g. embed.FS): each gzipped file is
+// decompressed once on first open and the result is shared by all later opens.
 func New(fileSys fs.FS) fs.FS {
-	return fileSystem{fileSys}
+	return fileSystem{fs: fileSys, cache: &sync.Map{}}
+}
+
+type fileSystem struct {
+	fs    fs.FS
+	cache *sync.Map // name of gzipped file -> *decompressed
+}
+
+type decompressed struct {
+	mu      sync.Mutex
+	loaded  bool
+	content []byte
+}
+
+func (d *decompressed) load(r io.Reader) ([]byte, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.loaded {
+		return d.content, nil
+	}
+
+	gr, err := gzip.NewReader(r)
+	if err != nil {
+		return nil, err
+	}
+	defer gr.Close()
+
+	c, err := io.ReadAll(gr)
+	if err != nil {
+		return nil, err
+	}
+	d.content = c
+	d.loaded = true
+	return c, nil
 }
 
 func (cfs fileSystem) Open(path string) (fs.File, error) {
@@ -84,18 +117,16 @@ func (cfs fileSystem) Open(path string) (fs.File, error) {
 		return f, nil
 	}
 
-	f, err = cfs.fs.Open(path + suffix)
+	gzPath := path + suffix
+	f, err = cfs.fs.Open(gzPath)
 	if err != nil {
 		return f, err
 	}
 
-	gr, err := gzip.NewReader(f)
-	if err != nil {
-		return f, err
-	}
-	defer gr.Close()
-
-	c, err := io.ReadAll(gr)
+	// Cache entries are only created for files that exist, so the cache is
+	// bounded by the contents of the underlying fs.
+	entry, _ := cfs.cache.LoadOrStore(gzPath, &decompressed{})
+	c, err := entry.(*decompressed).load(f)
 	if err != nil {
 		return f, err
 	}
