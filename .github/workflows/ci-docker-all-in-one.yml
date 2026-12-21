@@ -36,11 +36,9 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
 
-    - name: Check out latest jaeger-ui/main for snapshot build
+    - name: Check out pinned jaeger-ui submodule commit for snapshot build
       if: github.event_name == 'push' && github.ref_name == 'main'
       run: bash scripts/build/checkout-ui-for-snapshot.sh
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     - uses: ./.github/actions/setup-node.js
 
