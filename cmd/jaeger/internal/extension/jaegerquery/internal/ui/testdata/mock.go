@@ -5,5 +5,5 @@ package testdata
 
 import "embed"
 
-//go:embed actual/*
+//go:embed all:actual
 var TestFS embed.FS
