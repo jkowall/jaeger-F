@@ -355,10 +355,9 @@ func (s *SpanReader) queryByTagsAndLogs(ctx context.Context, tq *tracestore.Trac
 	results := make([]dbmodel.UniqueTraceIDs, 0, tq.Attributes.Len())
 	for k, v := range tq.Attributes.All() {
 		_, childSpan := s.tracer.Start(ctx, "queryByTag")
-		childSpan.SetAttributes(
-			attribute.Key("tag.key").String(k),
-			attribute.Key("tag.value").String(v.AsString()),
-		)
+		// The tag value is a caller-supplied search filter, so it stays in the
+		// query parameters and is never recorded on the exported span.
+		childSpan.SetAttributes(attribute.Key("tag.key").String(k))
 		query := s.session.Query(
 			queryByTag,
 			tq.ServiceName,
