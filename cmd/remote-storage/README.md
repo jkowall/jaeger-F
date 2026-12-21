@@ -70,8 +70,8 @@ storage:
     badger-storage:
       badger:
         directories:
-          keys: /tmp/jaeger/badger/keys
-          values: /tmp/jaeger/badger/values
+          keys: ${env:HOME}/.jaeger/remote-storage/badger/keys
+          values: ${env:HOME}/.jaeger/remote-storage/badger/values
         ephemeral: false
         ttl:
           spans: 168h  # 7 days

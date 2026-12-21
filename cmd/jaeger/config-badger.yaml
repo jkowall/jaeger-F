@@ -43,8 +43,8 @@ extensions:
       some_store:
         badger:
           directories:
-            keys: "/tmp/jaeger/"
-            values: "/tmp/jaeger/"
+            keys: "${env:HOME}/.jaeger/badger/main"
+            values: "${env:HOME}/.jaeger/badger/main"
           ephemeral: false
           ttl:
             spans: 48h # 2 days
@@ -52,8 +52,8 @@ extensions:
       another_store:
         badger:
           directories:
-            keys: "/tmp/jaeger_archive/"
-            values: "/tmp/jaeger_archive/"
+            keys: "${env:HOME}/.jaeger/badger/archive"
+            values: "${env:HOME}/.jaeger/badger/archive"
           ephemeral: false
           ttl:
             spans: 720h # 30 days
