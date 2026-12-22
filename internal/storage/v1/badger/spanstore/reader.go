@@ -47,18 +47,29 @@ var (
 
 	// ErrInternalConsistencyError indicates internal data consistency issue
 	ErrInternalConsistencyError = errors.New("internal data consistency issue")
+
+	// ErrTraceTooLarge occurs when a trace holds more spans or span data than one read may load
+	ErrTraceTooLarge = errors.New("trace is too large to load")
 )
 
 const (
 	defaultNumTraces = 100
 	sizeOfTraceID    = 16
 	encodingTypeBits = 0x0F
+
+	// Every span of a trace is its own row, so nothing at write time bounds how many
+	// spans share one trace ID. These limits bound what a single trace read loads.
+	defaultMaxSpansPerTrace = 50_000
+	defaultMaxTraceBytes    = 10 << 20
 )
 
 // TraceReader reads traces from the local badger store
 type TraceReader struct {
 	store *badger.DB
 	cache *CacheStore
+
+	maxSpansPerTrace int
+	maxTraceBytes    int64
 }
 
 // executionPlan is internal structure to track the index filtering
@@ -78,8 +89,10 @@ type executionPlan struct {
 // NewTraceReader returns a TraceReader with cache
 func NewTraceReader(db *badger.DB, c *CacheStore, prefillCache bool) *TraceReader {
 	reader := &TraceReader{
-		store: db,
-		cache: c,
+		store:            db,
+		cache:            c,
+		maxSpansPerTrace: defaultMaxSpansPerTrace,
+		maxTraceBytes:    defaultMaxTraceBytes,
 	}
 	if prefillCache {
 		services := reader.preloadServices()
@@ -118,12 +131,23 @@ func (r *TraceReader) getTraces(traceIDs []model.TraceID) ([]*model.Trace, error
 	}
 
 	err := r.store.View(func(txn *badger.Txn) error {
+		keyOpts := badger.DefaultIteratorOptions
+		keyOpts.PrefetchValues = false
+		keyIt := txn.NewIterator(keyOpts)
+		defer keyIt.Close()
+
 		opts := badger.DefaultIteratorOptions
 		it := txn.NewIterator(opts)
 		defer it.Close()
 
 		val := []byte{}
 		for _, prefix := range prefixes {
+			// Check the size from the keys alone, so an oversized trace is refused
+			// before any of its span values are read or decoded.
+			if err := r.checkTraceSize(keyIt, prefix); err != nil {
+				return err
+			}
+
 			spans := make([]*model.Span, 0, 32) // reduce reallocation requirements by defining some initial length
 
 			for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
@@ -152,6 +176,27 @@ func (r *TraceReader) getTraces(traceIDs []model.TraceID) ([]*model.Trace, error
 	})
 
 	return traces, err
+}
+
+// checkTraceSize returns ErrTraceTooLarge when the rows under prefix exceed the span
+// count or stored value size that one trace read may load. The iterator must not
+// prefetch values.
+func (r *TraceReader) checkTraceSize(it *badger.Iterator, prefix []byte) error {
+	var spans int
+	var size int64
+	for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
+		spans++
+		size += it.Item().ValueSize()
+		if spans > r.maxSpansPerTrace {
+			return fmt.Errorf("%w: trace %s has more than %d spans",
+				ErrTraceTooLarge, bytesToTraceID(prefix[1:]), r.maxSpansPerTrace)
+		}
+		if size > r.maxTraceBytes {
+			return fmt.Errorf("%w: trace %s has more than %d bytes of span data",
+				ErrTraceTooLarge, bytesToTraceID(prefix[1:]), r.maxTraceBytes)
+		}
+	}
+	return nil
 }
 
 // GetTrace takes a traceID and returns a Trace associated with that traceID
