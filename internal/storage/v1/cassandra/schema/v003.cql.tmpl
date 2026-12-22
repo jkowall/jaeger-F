@@ -210,7 +210,8 @@ CREATE TABLE IF NOT EXISTS ${keyspace}.operation_throughput (
     ts            timeuuid,
     throughput    text,
     PRIMARY KEY(bucket, ts)
-) WITH CLUSTERING ORDER BY (ts desc);
+) WITH CLUSTERING ORDER BY (ts desc)
+    AND default_time_to_live = ${trace_ttl};
 
 CREATE TABLE IF NOT EXISTS ${keyspace}.sampling_probabilities (
     bucket        int,
@@ -218,7 +219,8 @@ CREATE TABLE IF NOT EXISTS ${keyspace}.sampling_probabilities (
     hostname      text,
     probabilities text,
     PRIMARY KEY(bucket, ts)
-) WITH CLUSTERING ORDER BY (ts desc);
+) WITH CLUSTERING ORDER BY (ts desc)
+    AND default_time_to_live = ${trace_ttl};
 
 -- distributed lock
 -- ./plugin/pkg/distributedlock/cassandra/lock.go
