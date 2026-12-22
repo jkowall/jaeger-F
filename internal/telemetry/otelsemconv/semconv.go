@@ -33,6 +33,7 @@ const (
 
 	// HTTP
 	HTTPResponseStatusCodeKey = string(semconv.HTTPResponseStatusCodeKey)
+	URLQueryKey               = string(semconv.URLQueryKey)
 
 	// Host
 	HostIDKey   = string(semconv.HostIDKey)

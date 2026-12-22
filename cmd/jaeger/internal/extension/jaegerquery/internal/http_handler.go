@@ -11,12 +11,16 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gogo/protobuf/proto"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
@@ -32,6 +36,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
+	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 	ui "github.com/jaegertracing/jaeger/internal/uimodel"
 )
 
@@ -116,6 +121,38 @@ func (aH *APIHandler) RegisterRoutes(router *http.ServeMux) {
 	aH.handleFunc(router, aH.errors, http.MethodGet, "/metrics/errors")
 	aH.handleFunc(router, aH.dimensions, http.MethodGet, "/metrics/dimensions")
 	aH.handleFunc(router, aH.getQualityMetrics, http.MethodGet, "/quality-metrics")
+}
+
+// redactMetricsSearchOnSpan hides the query string values of metrics API
+// requests on the HTTP server span. The span records the raw query as url.query
+// before the request is routed, and a metrics search carries the caller's
+// service names and dimension filter values; the process's own traces are
+// exported and stored where anyone who can read traces would see them. It
+// matches on the path rather than the route so requests the mux rejects or
+// redirects are covered too.
+func (aH *APIHandler) redactMetricsSearchOnSpan(next http.Handler) http.Handler {
+	metricsRoute := aH.formatRoute("/metrics")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			p := path.Clean("/" + r.URL.Path)
+			if p == metricsRoute || strings.HasPrefix(p, metricsRoute+"/") {
+				trace.SpanFromContext(r.Context()).SetAttributes(
+					attribute.String(otelsemconv.URLQueryKey, redactedQuery(r.URL.Query())),
+				)
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// redactedQuery keeps the parameter names, which are useful for debugging, and
+// replaces every value.
+func redactedQuery(q url.Values) string {
+	redacted := make(url.Values, len(q))
+	for k := range q {
+		redacted.Set(k, "REDACTED")
+	}
+	return redacted.Encode()
 }
 
 func (aH *APIHandler) handleFunc(

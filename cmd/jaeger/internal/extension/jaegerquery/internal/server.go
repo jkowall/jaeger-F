@@ -297,6 +297,7 @@ func initRouter(
 	if tenancyMgr.Enabled {
 		handler = tenancy.ExtractTenantHTTPHandler(tenancyMgr, handler)
 	}
+	handler = apiHandler.redactMetricsSearchOnSpan(handler)
 	handler = traceResponseHandler(handler)
 	return handler, cs, nil
 }
