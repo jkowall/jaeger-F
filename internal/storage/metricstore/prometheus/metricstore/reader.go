@@ -301,7 +301,7 @@ func (m MetricsReader) executeQuery(ctx context.Context, p metricsQueryParams) (
 		return nil, err
 	}
 
-	ctx, span := startSpanForQuery(ctx, p.metricName, promQuery, m.tracer)
+	ctx, span := startSpanForQuery(ctx, p.metricName, m.tracer)
 	defer span.End()
 
 	queryRange := promapi.Range{
@@ -312,12 +312,11 @@ func (m MetricsReader) executeQuery(ctx context.Context, p metricsQueryParams) (
 
 	mv, warnings, _, err := m.client.QueryRange(ctx, promQuery, queryRange)
 	if err != nil {
-		err = fmt.Errorf("failed executing metrics query: %w", err)
 		logErrorToSpan(span, err)
-		return &metrics.MetricFamily{}, err
+		return &metrics.MetricFamily{}, fmt.Errorf("failed executing metrics query: %w", err)
 	}
 	if len(warnings) > 0 {
-		m.logger.Warn("Warnings detected on Prometheus query", zap.Any("warnings", warnings), zap.String("query", promQuery), zap.Any("range", queryRange))
+		m.logger.Warn("Warnings detected on Prometheus query", zap.String("metric", p.metricName), zap.Any("warnings", warnings), zap.Any("range", queryRange))
 	}
 
 	m.logger.Debug("Prometheus query results", zap.String("results", mv.String()), zap.String("query", promQuery), zap.Any("range", queryRange))
@@ -405,19 +404,28 @@ func promqlDurationString(d *time.Duration) string {
 	return string(b)
 }
 
-func startSpanForQuery(ctx context.Context, metricName, query string, tp trace.Tracer) (context.Context, trace.Span) {
+// startSpanForQuery does not record the PromQL text: it embeds the caller's
+// service names and filter values, and these spans are exported with the
+// process's own traces, where anyone who can read traces would see them.
+func startSpanForQuery(ctx context.Context, metricName string, tp trace.Tracer) (context.Context, trace.Span) {
 	ctx, span := tp.Start(ctx, metricName)
 	span.SetAttributes(
-		attribute.Key(otelsemconv.DBQueryTextKey).String(query),
 		attribute.Key(otelsemconv.DBSystemKey).String("prometheus"),
 		attribute.Key("component").String("promql"),
 	)
 	return ctx, span
 }
 
+// logErrorToSpan records only the kind of error. The message is left out
+// because it can echo the query: the client puts the query in the URL when it
+// falls back to GET, and some Prometheus-compatible backends quote it.
 func logErrorToSpan(span trace.Span, err error) {
-	span.RecordError(err)
-	span.SetStatus(codes.Error, err.Error())
+	errType := fmt.Sprintf("%T", err)
+	if apiErr, ok := errors.AsType[*promapi.Error](err); ok {
+		errType = string(apiErr.Type)
+	}
+	span.SetAttributes(otelsemconv.ErrorType(errType))
+	span.SetStatus(codes.Error, "failed executing metrics query")
 }
 
 func getHTTPRoundTripper(c *config.Configuration, httpAuth extensionauth.HTTPClient) (rt http.RoundTripper, err error) {

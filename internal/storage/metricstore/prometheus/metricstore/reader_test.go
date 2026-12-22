@@ -129,6 +129,117 @@ func TestMetricsServerError(t *testing.T) {
 	assert.Equal(t, codes.Error, exp.GetSpans()[0].Status.Code)
 }
 
+func TestQuerySpanOmitsSearchValues(t *testing.T) {
+	const (
+		service  = "search-service-value"
+		customer = "search-customer-value"
+	)
+	for _, tc := range []struct {
+		name       string
+		respond    func(w http.ResponseWriter, r *http.Request)
+		wantErr    bool
+		wantStatus codes.Code
+	}{
+		{
+			name: "successful query",
+			respond: func(w http.ResponseWriter, _ *http.Request) {
+				sendResponse(t, w, "testdata/service_datapoint_response.json")
+			},
+			wantStatus: codes.Unset,
+		},
+		{
+			// The client retries with GET, putting the query in the URL, when
+			// POST is refused; the backend's error then echoes the query.
+			name: "backend error echoing the query",
+			respond: func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"status":"error","errorType":"bad_data","error":` +
+					strconv.Quote("cannot execute "+r.URL.RawQuery+" "+r.URL.Query().Get("query")) + `}`))
+			},
+			wantErr:    true,
+			wantStatus: codes.Error,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockPrometheus := httptest.NewServer(http.HandlerFunc(tc.respond))
+			defer mockPrometheus.Close()
+			tracer, exp, closer := tracerProvider(t)
+			defer closer()
+
+			reader, err := NewMetricsReader(config.Configuration{
+				ServerURL:       mockPrometheus.URL,
+				ConnectTimeout:  defaultTimeout,
+				ExtraDimensions: []metricstore.Dimension{{Name: "customer"}},
+			}, zap.NewNop(), tracer, nil)
+			require.NoError(t, err)
+
+			params := buildTestBaseQueryParametersFrom(metricsTestCase{
+				serviceNames: []string{service},
+				spanKinds:    []string{"SPAN_KIND_SERVER"},
+			})
+			params.Filters = map[string]string{"customer": customer}
+			_, err = reader.GetCallRates(context.Background(), &metricstore.CallRateQueryParameters{BaseQueryParameters: params})
+			if tc.wantErr {
+				require.ErrorContains(t, err, service, "the caller still gets the backend's error")
+			} else {
+				require.NoError(t, err)
+			}
+
+			spans := exp.GetSpans()
+			require.Len(t, spans, 1)
+			span := spans[0]
+			assert.Equal(t, "service_call_rate", span.Name)
+			assert.Equal(t, tc.wantStatus, span.Status.Code)
+			attrs := map[string]string{}
+			for _, kv := range span.Attributes {
+				attrs[string(kv.Key)] = kv.Value.Emit()
+			}
+			assert.Equal(t, "prometheus", attrs["db.system"])
+			assert.NotContains(t, attrs, "db.query.text")
+			if tc.wantErr {
+				assert.Equal(t, "bad_data", attrs["error.type"])
+			}
+
+			recorded := []string{span.Name, span.Status.Description}
+			for _, v := range attrs {
+				recorded = append(recorded, v)
+			}
+			for _, ev := range span.Events {
+				recorded = append(recorded, ev.Name)
+				for _, kv := range ev.Attributes {
+					recorded = append(recorded, kv.Value.Emit())
+				}
+			}
+			for _, v := range recorded {
+				assert.NotContains(t, v, service)
+				assert.NotContains(t, v, customer)
+			}
+		})
+	}
+}
+
+func TestLogErrorToSpanNonAPIError(t *testing.T) {
+	tracer, exp, closer := tracerProvider(t)
+	defer closer()
+	_, span := tracer.Tracer("test").Start(context.Background(), "query")
+	logErrorToSpan(span, &url.Error{Op: "Get", URL: "http://prom/api/v1/query_range?query=search-value", Err: io.EOF})
+	span.End()
+
+	spans := exp.GetSpans()
+	require.Len(t, spans, 1)
+	assert.Equal(t, codes.Error, spans[0].Status.Code)
+	assert.Equal(t, "failed executing metrics query", spans[0].Status.Description)
+	assert.Empty(t, spans[0].Events)
+	require.Len(t, spans[0].Attributes, 1)
+	assert.Equal(t, "error.type", string(spans[0].Attributes[0].Key))
+	assert.Equal(t, "*url.Error", spans[0].Attributes[0].Value.AsString())
+}
+
 func TestGetLatencies(t *testing.T) {
 	for _, tc := range []metricsTestCase{
 		{
