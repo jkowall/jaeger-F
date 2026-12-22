@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS ${keyspace}.service_operation_index (
     operation_name      text,
     start_time          bigint, -- microseconds since epoch
     trace_id            blob,
-    PRIMARY KEY ((service_name, operation_name), start_time)
+    PRIMARY KEY ((service_name, operation_name), start_time, trace_id)
 ) WITH CLUSTERING ORDER BY (start_time DESC)
     AND compaction = {
         'compaction_window_size': '1',
@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS ${keyspace}.service_name_index (
     bucket            int,
     start_time        bigint, -- microseconds since epoch
     trace_id          blob,
-    PRIMARY KEY ((service_name, bucket), start_time)
+    PRIMARY KEY ((service_name, bucket), start_time, trace_id)
 ) WITH CLUSTERING ORDER BY (start_time DESC)
     AND compaction = {
         'compaction_window_size': '1',
