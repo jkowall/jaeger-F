@@ -5,6 +5,8 @@ package adjuster
 
 import (
 	"encoding/binary"
+	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"runtime/debug"
@@ -312,6 +314,66 @@ func TestClockSkewAdjusterDeepTrace(t *testing.T) {
 	// latency = (100 - 50) / 2 = 25, delta = (10 - 0) + latency = 35
 	assert.Equal(t, toTimestamp(35), leaf.StartTimestamp())
 	assert.Equal(t, toTimestamp(85), leaf.EndTimestamp())
+}
+
+func TestClockSkewAdjusterIgnoresOverflowingDelta(t *testing.T) {
+	childStart := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	childEnd := childStart.Add(50 * time.Millisecond)
+	eventAt := childStart.Add(10 * time.Millisecond)
+
+	parentStarts := []struct {
+		name  string
+		start pcommon.Timestamp
+	}{
+		// AsTime reads these as the most negative and most positive int64 nanoseconds.
+		{name: "minimum signed timestamp", start: 1 << 63},
+		{name: "maximum signed timestamp", start: 1<<63 - 1 - pcommon.Timestamp(time.Second)},
+		{name: "near minimum signed timestamp", start: 1<<63 + pcommon.Timestamp(time.Hour)},
+	}
+	limits := []time.Duration{0, time.Minute, -time.Minute}
+
+	for _, parent := range parentStarts {
+		for _, maxDelta := range limits {
+			for _, host := range []string{"", "b"} {
+				t.Run(fmt.Sprintf("%s/max=%v/host=%q", parent.name, maxDelta, host), func(t *testing.T) {
+					traces := ptrace.NewTraces()
+					parentResource := traces.ResourceSpans().AppendEmpty()
+					if host != "" {
+						parentResource.Resource().Attributes().PutStr("host.id", "a")
+					}
+					parentSpan := parentResource.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+					parentSpan.SetSpanID(pcommon.SpanID([8]byte{1}))
+					parentSpan.SetStartTimestamp(parent.start)
+					parentSpan.SetEndTimestamp(pcommon.NewTimestampFromTime(parent.start.AsTime().Add(time.Second)))
+
+					childResource := traces.ResourceSpans().AppendEmpty()
+					if host != "" {
+						childResource.Resource().Attributes().PutStr("host.id", host)
+					}
+					child := childResource.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+					child.SetSpanID(pcommon.SpanID([8]byte{2}))
+					child.SetParentSpanID(pcommon.SpanID([8]byte{1}))
+					child.SetStartTimestamp(pcommon.NewTimestampFromTime(childStart))
+					child.SetEndTimestamp(pcommon.NewTimestampFromTime(childEnd))
+					child.Events().AppendEmpty().SetTimestamp(pcommon.NewTimestampFromTime(eventAt))
+
+					CorrectClockSkew(maxDelta).Adjust(traces)
+
+					assert.Equal(t, childStart, child.StartTimestamp().AsTime())
+					assert.Equal(t, childEnd, child.EndTimestamp().AsTime())
+					assert.Equal(t, eventAt, child.Events().At(0).Timestamp().AsTime())
+					assert.Len(t, jptrace.GetWarnings(child), 1)
+				})
+			}
+		}
+	}
+}
+
+func TestAbsDuration(t *testing.T) {
+	assert.Equal(t, time.Second, absDuration(time.Second))
+	assert.Equal(t, time.Second, absDuration(-time.Second))
+	assert.Equal(t, time.Duration(math.MaxInt64), absDuration(math.MaxInt64))
+	assert.Equal(t, time.Duration(math.MaxInt64), absDuration(math.MinInt64))
 }
 
 func TestHostKey(t *testing.T) {

@@ -5,6 +5,7 @@ package adjuster
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -220,11 +221,11 @@ func (a *clockSkewAdjuster) adjustTimestamps(n *node, skew clockSkew) {
 	if skew.delta == 0 {
 		return
 	}
+	if a.maxDelta == 0 {
+		jptrace.AddWarnings(n.span, fmt.Sprintf(warningSkewAdjustDisabled, skew.delta))
+		return
+	}
 	if absDuration(skew.delta) > a.maxDelta {
-		if a.maxDelta == 0 {
-			jptrace.AddWarnings(n.span, fmt.Sprintf(warningSkewAdjustDisabled, skew.delta))
-			return
-		}
 		jptrace.AddWarnings(n.span, fmt.Sprintf(warningMaxDeltaExceeded, a.maxDelta, skew.delta))
 		return
 	}
@@ -238,6 +239,10 @@ func (a *clockSkewAdjuster) adjustTimestamps(n *node, skew clockSkew) {
 }
 
 func absDuration(d time.Duration) time.Duration {
+	if d == math.MinInt64 {
+		// -d would wrap back to math.MinInt64.
+		return math.MaxInt64
+	}
 	if d < 0 {
 		return -1 * d
 	}
