@@ -51,6 +51,7 @@ type Factory struct {
 	metricsFactory metrics.Factory
 
 	tmpDir          string
+	dirs            []*storageDir
 	maintenanceDone chan bool
 	bgWg            sync.WaitGroup
 
@@ -96,16 +97,22 @@ func (f *Factory) Initialize(metricsFactory metrics.Factory, logger *zap.Logger)
 		f.Config.Directories.Keys = f.tmpDir
 		f.Config.Directories.Values = f.tmpDir
 	} else {
-		if err := os.MkdirAll(f.Config.Directories.Keys, 0o700); err != nil {
+		keysDir, err := f.openDir(f.Config.Directories.Keys)
+		if err != nil {
 			return fmt.Errorf("cannot create keys directory: %w", err)
 		}
-		if err := os.MkdirAll(f.Config.Directories.Values, 0o700); err != nil {
+		valuesDir, err := f.openDir(f.Config.Directories.Values)
+		if err != nil {
+			f.closeDirs()
 			return fmt.Errorf("cannot create values directory: %w", err)
+		}
+		if valuesDir.sameDirectory(keysDir) {
+			valuesDir = keysDir
 		}
 
 		opts.SyncWrites = f.Config.SyncWrites
-		opts.Dir = f.Config.Directories.Keys
-		opts.ValueDir = f.Config.Directories.Values
+		opts.Dir = keysDir.path
+		opts.ValueDir = valuesDir.path
 
 		// These options make no sense with ephemeral data
 		opts.ReadOnly = f.Config.ReadOnly
@@ -113,6 +120,7 @@ func (f *Factory) Initialize(metricsFactory metrics.Factory, logger *zap.Logger)
 
 	store, err := badger.Open(opts)
 	if err != nil {
+		f.closeDirs()
 		return err
 	}
 	f.store = store
@@ -139,6 +147,24 @@ func (f *Factory) Initialize(metricsFactory metrics.Factory, logger *zap.Logger)
 	logger.Info("Badger storage configuration", zap.Any("configuration", opts))
 
 	return nil
+}
+
+// openDir opens a storage directory and keeps it open until Close, because
+// Badger reaches the directory through a path bound to the open descriptor.
+func (f *Factory) openDir(path string) (*storageDir, error) {
+	dir, err := openStorageDir(path)
+	if err != nil {
+		return nil, err
+	}
+	f.dirs = append(f.dirs, dir)
+	return dir, nil
+}
+
+func (f *Factory) closeDirs() {
+	for _, dir := range f.dirs {
+		_ = dir.close()
+	}
+	f.dirs = nil
 }
 
 // CreateSpanReader creates a spanstore.Reader.
@@ -176,6 +202,7 @@ func (f *Factory) Close() error {
 		return nil
 	}
 	err := f.store.Close()
+	f.closeDirs()
 
 	// Remove tmp files if this was ephemeral storage
 	if f.Config.Ephemeral {
