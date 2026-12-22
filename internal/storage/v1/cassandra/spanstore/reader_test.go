@@ -563,6 +563,81 @@ func TestSpanReaderFindTraceIDsDurationWindowGateDisabled(t *testing.T) {
 	})
 }
 
+func TestSpanReaderFindTraceIDsTagValueNotRecordedOnSpans(t *testing.T) {
+	const filterValue = "placeholder-filter-value"
+	testCases := []struct {
+		name      string
+		operation string
+		closeErr  error
+	}{
+		{name: "tags only"},
+		{name: "operation and tags", operation: "operation-a"},
+		{name: "query error", closeErr: errors.New("query failed")},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			withSpanReader(t, func(r *spanReaderTest) {
+				iter := &mocks.Iterator{}
+				iter.On("Scan", mock.Anything).Return(false)
+				iter.On("Close").Return(tc.closeErr)
+				query := &mocks.Query{}
+				query.On("PageSize", 0).Return(query)
+				query.On("Iter").Return(iter)
+				query.On("String").Return("select from tag_index")
+
+				var boundValues []any
+				r.session.On("Query", queryByTag, mock.MatchedBy(func(args []any) bool {
+					boundValues = append(boundValues, args...)
+					return true
+				})).Return(query)
+				r.session.On("Query", mock.AnythingOfType("string"), mock.Anything).Return(query)
+
+				attrs := pcommon.NewMap()
+				attrs.PutStr("account.id", filterValue)
+				attrs.PutInt("retry.count", 4242)
+				_, err := r.reader.FindTraceIDs(context.Background(), &tracestore.TraceQueryParams{
+					ServiceName:   "service-a",
+					OperationName: tc.operation,
+					StartTimeMin:  time.Now().Add(-time.Hour),
+					StartTimeMax:  time.Now(),
+					SearchDepth:   20,
+					Attributes:    attrs,
+				})
+				if tc.closeErr != nil {
+					require.ErrorIs(t, err, tc.closeErr)
+				} else {
+					require.NoError(t, err)
+					assert.Contains(t, boundValues, filterValue, "the tag value must still reach the query")
+					assert.Contains(t, boundValues, "4242")
+				}
+
+				spans := r.traceBuffer.GetSpans()
+				var tagKeys []string
+				for _, span := range spans {
+					for _, kv := range span.Attributes {
+						assert.NotContains(t, kv.Value.Emit(), filterValue, "span %s attribute %s", span.Name, kv.Key)
+						assert.NotContains(t, kv.Value.Emit(), "4242", "span %s attribute %s", span.Name, kv.Key)
+						if kv.Key == "tag.key" {
+							tagKeys = append(tagKeys, kv.Value.AsString())
+						}
+					}
+					assert.NotContains(t, span.Status.Description, filterValue)
+					for _, event := range span.Events {
+						for _, kv := range event.Attributes {
+							assert.NotContains(t, kv.Value.Emit(), filterValue, "span %s event attribute %s", span.Name, kv.Key)
+						}
+					}
+				}
+				if tc.closeErr != nil {
+					assert.NotEmpty(t, tagKeys)
+				} else {
+					assert.ElementsMatch(t, []string{"account.id", "retry.count"}, tagKeys)
+				}
+			})
+		})
+	}
+}
+
 func TestTraceQueryParameterValidation(t *testing.T) {
 	attr := pcommon.NewMap()
 	attr.PutStr("michael", "jackson")
