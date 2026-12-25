@@ -23,7 +23,8 @@ func TestOptionsWithDefaultFlags(t *testing.T) {
 	assert.False(t, o.HashCustomTags)
 	assert.False(t, o.HashLogs)
 	assert.False(t, o.HashProcess)
-	assert.Equal(t, -1, o.MaxSpansCount)
+	assert.Equal(t, DefaultMaxSpansCount, o.MaxSpansCount)
+	assert.Positive(t, o.MaxSpansCount, "a trace must not be downloaded whole by default")
 	assert.Equal(t, int64(0), o.StartTime)
 	assert.Equal(t, int64(0), o.EndTime)
 }

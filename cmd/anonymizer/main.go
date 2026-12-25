@@ -64,6 +64,7 @@ func main() {
 				traceID,
 				initTime(options.StartTime),
 				initTime(options.EndTime),
+				options.MaxSpansCount,
 			)
 			if err != nil {
 				logger.Fatal("error while querying for trace", zap.Error(err))

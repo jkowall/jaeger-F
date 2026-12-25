@@ -34,6 +34,10 @@ const (
 	endTime               = "end-time"
 )
 
+// DefaultMaxSpansCount bounds how much of a trace is downloaded and held in memory
+// unless the operator asks for another limit.
+const DefaultMaxSpansCount = 10000
+
 // AddFlags adds flags for anonymizer main program
 func (o *Options) AddFlags(command *cobra.Command) {
 	command.Flags().StringVar(
@@ -81,8 +85,8 @@ func (o *Options) AddFlags(command *cobra.Command) {
 	command.Flags().IntVar(
 		&o.MaxSpansCount,
 		maxSpansCount,
-		-1,
-		"The maximum number of spans to anonymize",
+		DefaultMaxSpansCount,
+		"The maximum number of spans to download and anonymize; 0 or less downloads the whole trace, up to the download size limit",
 	)
 	command.Flags().Int64Var(
 		&o.StartTime,

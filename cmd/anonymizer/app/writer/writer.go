@@ -95,9 +95,10 @@ func (w *Writer) WriteTraces(traces ptrace.Traces) error {
 	}
 
 	captured := ptrace.NewTraces()
-	traces.CopyTo(captured)
 	if w.config.MaxSpansCount > 0 {
-		truncate(captured, w.config.MaxSpansCount-w.spanCount)
+		copyFirstSpans(traces, captured, w.config.MaxSpansCount-w.spanCount)
+	} else {
+		traces.CopyTo(captured)
 	}
 	spanCount := captured.SpanCount()
 
@@ -120,20 +121,36 @@ func (w *Writer) WriteTraces(traces ptrace.Traces) error {
 	return nil
 }
 
-// truncate keeps the first maxSpans spans of the traces, and drops the scope and resource entries
-// left without spans.
-func truncate(traces ptrace.Traces, maxSpans int) {
+// copyFirstSpans appends the first maxSpans spans of src to dst, without the scope and resource
+// entries that hold none of them. Spans past maxSpans are never copied.
+func copyFirstSpans(src, dst ptrace.Traces, maxSpans int) {
 	kept := 0
-	traces.ResourceSpans().RemoveIf(func(rs ptrace.ResourceSpans) bool {
-		rs.ScopeSpans().RemoveIf(func(ss ptrace.ScopeSpans) bool {
-			ss.Spans().RemoveIf(func(ptrace.Span) bool {
-				kept++
-				return kept > maxSpans
-			})
-			return ss.Spans().Len() == 0
-		})
-		return rs.ScopeSpans().Len() == 0
-	})
+	for _, rs := range src.ResourceSpans().All() {
+		if kept >= maxSpans {
+			return
+		}
+		scopes := ptrace.NewScopeSpansSlice()
+		for _, ss := range rs.ScopeSpans().All() {
+			n := min(ss.Spans().Len(), maxSpans-kept)
+			if n <= 0 {
+				continue
+			}
+			scope := scopes.AppendEmpty()
+			scope.SetSchemaUrl(ss.SchemaUrl())
+			ss.Scope().CopyTo(scope.Scope())
+			for i := range n {
+				ss.Spans().At(i).CopyTo(scope.Spans().AppendEmpty())
+			}
+			kept += n
+		}
+		if scopes.Len() == 0 {
+			continue
+		}
+		resource := dst.ResourceSpans().AppendEmpty()
+		resource.SetSchemaUrl(rs.SchemaUrl())
+		rs.Resource().CopyTo(resource.Resource())
+		scopes.MoveAndAppendTo(resource.ScopeSpans())
+	}
 }
 
 // Close closes the captured and anonymized files. It is safe to call multiple times.

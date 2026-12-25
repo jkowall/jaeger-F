@@ -4,10 +4,12 @@
 package writer
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -215,12 +217,81 @@ func TestWriter_MaxSpansCount(t *testing.T) {
 	require.Equal(t, 2, readTraces(t, config.AnonymizedFile).SpanCount())
 }
 
-func TestTruncateDropsEmptyContainers(t *testing.T) {
-	traces := newTraces("a", "b")
-	newTraces("c").ResourceSpans().MoveAndAppendTo(traces.ResourceSpans())
+// newTracesWithPayload builds a trace whose spans each carry their own payload of the given size.
+func newTracesWithPayload(spans, payload int) ptrace.Traces {
+	traces := ptrace.NewTraces()
+	out := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
+	for i := range spans {
+		span := out.AppendEmpty()
+		span.SetTraceID([16]byte{1})
+		span.SetSpanID([8]byte{byte(i + 1)})
+		span.SetName("span")
+		span.Attributes().PutEmptyBytes("payload").FromRaw(bytes.Repeat([]byte("x"), payload))
+	}
+	return traces
+}
 
-	truncate(traces, 1)
+// allocDuringWrite returns the heap allocated by one WriteTraces call on a new writer.
+func allocDuringWrite(t *testing.T, traces ptrace.Traces, maxSpans int) uint64 {
+	w, err := New(newConfig(t.TempDir(), maxSpans), zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
 
-	require.Equal(t, 1, traces.SpanCount())
-	require.Equal(t, 1, traces.ResourceSpans().Len())
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	err = w.WriteTraces(traces)
+	runtime.ReadMemStats(&after)
+	require.ErrorIs(t, err, ErrMaxSpansCountReached)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+func TestWriter_MaxSpansCountDoesNotCopyDroppedSpans(t *testing.T) {
+	const payload = 256 * 1024
+	const dropped = 16
+
+	one := newTracesWithPayload(1, payload)
+	many := newTracesWithPayload(1+dropped, payload)
+	allocDuringWrite(t, one, 1) // warm up the writer and the anonymizer
+
+	oneAlloc := allocDuringWrite(t, one, 1)
+	manyAlloc := allocDuringWrite(t, many, 1)
+	require.Less(t, manyAlloc, oneAlloc+dropped*payload/2,
+		"WriteTraces copied spans past MaxSpansCount: one=%d many=%d", oneAlloc, manyAlloc)
+}
+
+func TestCopyFirstSpans(t *testing.T) {
+	ab := newTraces("a", "b").ResourceSpans().At(0)
+	src := ptrace.NewTraces()
+	src.ResourceSpans().AppendEmpty()
+	withEmptyScope := src.ResourceSpans().AppendEmpty()
+	ab.Resource().CopyTo(withEmptyScope.Resource())
+	withEmptyScope.ScopeSpans().AppendEmpty()
+	ab.ScopeSpans().MoveAndAppendTo(withEmptyScope.ScopeSpans())
+	newTraces("c").ResourceSpans().MoveAndAppendTo(src.ResourceSpans())
+
+	t.Run("drops empty containers", func(t *testing.T) {
+		dst := ptrace.NewTraces()
+		copyFirstSpans(src, dst, 1)
+		require.Equal(t, 1, dst.SpanCount())
+		require.Equal(t, 1, dst.ResourceSpans().Len())
+		require.Equal(t, 1, dst.ResourceSpans().At(0).ScopeSpans().Len())
+		require.Equal(t, "a", dst.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Name())
+	})
+
+	t.Run("spans across resources", func(t *testing.T) {
+		dst := ptrace.NewTraces()
+		copyFirstSpans(src, dst, 3)
+		require.Equal(t, 3, dst.SpanCount())
+		require.Equal(t, 2, dst.ResourceSpans().Len())
+		require.Equal(t, src.ResourceSpans().At(1).Resource().Attributes().AsRaw(),
+			dst.ResourceSpans().At(0).Resource().Attributes().AsRaw())
+	})
+
+	t.Run("stops at the limit", func(t *testing.T) {
+		dst := ptrace.NewTraces()
+		copyFirstSpans(src, dst, 2)
+		require.Equal(t, 2, dst.SpanCount())
+		require.Equal(t, 1, dst.ResourceSpans().Len())
+		require.Equal(t, 3, src.SpanCount())
+	})
 }
