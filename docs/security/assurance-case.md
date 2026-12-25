@@ -7,10 +7,9 @@ when the code implements it or when an operator turns it on.
 
 The embedded all-in-one config does not enable TLS or authentication.
 The query HTTP server defaults to `:16686` on every interface. Its
-`ai.mcp: {}` block keeps the factory default `agent_url`
-(`ws://localhost:16688`), so `/api/ai/mcp/`, `/api/ai/chat`, and the
-turn-scoped `/api/ai/mcp/<id>/` are all on that port. Set
-`agent_url: ""` to leave only the shared MCP route.
+`ai.mcp: {}` block puts `/api/ai/mcp/` on that port. `agent_url` has no
+default, so `/api/ai/chat` and the turn-scoped `/api/ai/mcp/<id>/` are
+mounted only when a config sets it.
 
 ## Table of Contents
 
@@ -143,10 +142,9 @@ which is the embedded default. Separate configs can still split them.
 
 - **Implementation**: TLS, server auth, storage auth, and MCP are YAML
   on the collector config. MCP is a block under `jaeger_query.ai`.
-- **Evidence**: `ai.mcp: {}` enables `/api/ai/mcp/` and, because that
-  partial block keeps the default `agent_url`, also enables chat.
-  Removing the whole `ai` block disables both. `agent_url: ""` keeps
-  MCP and drops chat. `http.auth.authenticator` names `basicauth`.
+- **Evidence**: `ai.mcp: {}` enables `/api/ai/mcp/`. Setting
+  `ai.agent_url` enables chat. Removing the whole `ai` block disables
+  both. `http.auth.authenticator` names `basicauth`.
 
 ## Common Weakness Mitigations
 
