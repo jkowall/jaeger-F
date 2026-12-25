@@ -2,7 +2,7 @@
 
 * **Status**: Implemented; graduated from [RFC 0010](../rfc/0010-grafana-dashboards-modernization.md)
 * **Decided**: 2026-03-20 — delivered in [#8215](https://github.com/jaegertracing/jaeger/pull/8215), [#8216](https://github.com/jaegertracing/jaeger/pull/8216), [#8241](https://github.com/jaegertracing/jaeger/pull/8241), [#8240](https://github.com/jaegertracing/jaeger/pull/8240)
-* **Describes the implementation as of**: 2026-07-25
+* **Describes the implementation as of**: 2026-07-25; SPM Grafana anonymous role updated 2026-11-29
 * **Related Issues**: [#5833](https://github.com/jaegertracing/jaeger/issues/5833)
 
 > **Graduation note:** The proposal behind this decision — the state of the Jsonnet mixin, the comparison of authoring toolchains, and the step-by-step migration plan — lives in [RFC 0010](../rfc/0010-grafana-dashboards-modernization.md). This ADR describes the monitoring setup as it stands today.
@@ -40,6 +40,8 @@ Keeping the JSON committed is deliberate: an operator can import one file into G
 ### The SPM example mounts that same file
 
 `docker-compose/monitor/docker-compose.yml` runs a `grafana` service (currently `grafana/grafana:12.4.2`, digest-pinned) that mounts `../../monitoring/jaeger-mixin/dashboard-for-grafana.json` read-only into its provisioning directory — a relative path to the canonical file, not a copy. Provisioning lives in `docker-compose/monitor/grafana/provisioning/`: `datasources/prometheus.yml` points at Prometheus, and `dashboards/default.yml` registers the file provider. Anonymous auth is enabled with the Admin role so the example needs no login.
+
+*Update 2026-11-29:* The anonymous role is now Viewer and port 3000 is published on `127.0.0.1` only. Dashboards still need no login, but changing datasources or org users requires signing in, so an unauthenticated caller can no longer make Grafana fetch URLs of their choosing.
 
 There is intentionally no Jaeger datasource: Grafana is here as a metrics dashboard, and Jaeger UI on port 16686 is the trace interface for the demo.
 
