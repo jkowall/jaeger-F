@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"time"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -22,10 +21,18 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 )
 
+// MaxTraceBytes is the most encoded trace data QueryTrace accepts for one trace,
+// whether it arrives as one message or as many.
+const MaxTraceBytes = 128 << 20
+
+// ErrTraceTooLarge is returned when a trace is larger than MaxTraceBytes.
+var ErrTraceTooLarge = errors.New("trace is too large to download")
+
 // Query represents a jaeger-query's query for trace-id
 type Query struct {
-	client api_v3.QueryServiceClient
-	conn   *grpc.ClientConn
+	client        api_v3.QueryServiceClient
+	conn          *grpc.ClientConn
+	maxTraceBytes int
 }
 
 // New creates a Query object
@@ -33,17 +40,15 @@ func New(addr string) (*Query, error) {
 	conn, err := grpc.NewClient(
 		addr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		// A whole trace can arrive as one message, and a gRPC client rejects
-		// a message above 4 MiB by default.
-		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(math.MaxInt32)),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect with the jaeger-query service: %w", err)
 	}
 
 	return &Query{
-		client: api_v3.NewQueryServiceClient(conn),
-		conn:   conn,
+		client:        api_v3.NewQueryServiceClient(conn),
+		conn:          conn,
+		maxTraceBytes: MaxTraceBytes,
 	}, nil
 }
 
@@ -55,25 +60,47 @@ func unwrapNotFoundErr(err error) error {
 	return err
 }
 
-// QueryTrace queries for a trace and returns it, with the chunks of the stream merged into one
-func (q *Query) QueryTrace(traceID pcommon.TraceID, startTime time.Time, endTime time.Time) (ptrace.Traces, error) {
+// QueryTrace queries for a trace and returns it, with the chunks of the stream merged into one.
+// When maxSpans is positive, it stops reading the stream once it holds at least maxSpans spans,
+// so the result can hold more spans than that, from the last chunk read. It fails with
+// ErrTraceTooLarge instead of holding more than MaxTraceBytes of trace data.
+func (q *Query) QueryTrace(traceID pcommon.TraceID, startTime time.Time, endTime time.Time, maxSpans int) (ptrace.Traces, error) {
 	request := api_v3.GetTraceRequest{
 		TraceId:   traceID.String(),
 		StartTime: startTime,
 		EndTime:   endTime,
 	}
 
-	stream, err := q.client.GetTrace(context.Background(), &request)
+	// Canceling the stream when returning early tells the server to stop sending.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// A whole trace can arrive as one message, and a gRPC client rejects
+	// a message above 4 MiB by default.
+	stream, err := q.client.GetTrace(ctx, &request, grpc.MaxCallRecvMsgSize(q.maxTraceBytes))
 	if err != nil {
 		return ptrace.Traces{}, unwrapNotFoundErr(err)
 	}
 
 	trace := ptrace.NewTraces()
-	for received, err := stream.Recv(); !errors.Is(err, io.EOF); received, err = stream.Recv() {
+	spanCount, size := 0, 0
+	for maxSpans <= 0 || spanCount < maxSpans {
+		received, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
 		if err != nil {
 			return ptrace.Traces{}, unwrapNotFoundErr(err)
 		}
-		received.ToTraces().ResourceSpans().MoveAndAppendTo(trace.ResourceSpans())
+		size += received.Size()
+		if size > q.maxTraceBytes {
+			return ptrace.Traces{}, fmt.Errorf(
+				"%w: it exceeds %d bytes, lower --max-spans-count to export part of it",
+				ErrTraceTooLarge, q.maxTraceBytes)
+		}
+		chunk := received.ToTraces()
+		spanCount += chunk.SpanCount()
+		chunk.ResourceSpans().MoveAndAppendTo(trace.ResourceSpans())
 	}
 
 	return trace, nil
