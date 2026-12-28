@@ -81,7 +81,7 @@ func (r *Reader) searchTraceSummaries(
 	if len(traceIDs) == 0 {
 		return chunk, nil
 	}
-	summaries, err := r.summarizeTraces(ctx, traceIDs)
+	summaries, err := r.summarizeTraces(ctx, traceIDs, query.MaxSpansPerTrace)
 	if err != nil {
 		return chunk, err
 	}
@@ -110,11 +110,23 @@ func (r *Reader) traceSummaryPageRequest(query tracestore.TraceQueryParams) (pag
 }
 
 // summarizeTraces returns the summary of each of the given traces, in the order given. A
-// trace whose spans are gone by the time the summaries are computed has no summary.
-func (r *Reader) summarizeTraces(ctx context.Context, traceIDs []tracestore.FoundTraceID) ([]tracestore.TraceSummary, error) {
+// trace whose spans are gone by the time the summaries are computed has no summary. A positive
+// maxSpansPerTrace bounds the spans that ClickHouse aggregates into each summary, and with them
+// the services that a summary lists; a trace with more spans is summarized from that many of
+// them.
+func (r *Reader) summarizeTraces(
+	ctx context.Context,
+	traceIDs []tracestore.FoundTraceID,
+	maxSpansPerTrace int,
+) ([]tracestore.TraceSummary, error) {
 	q := r.newSQLBuilder()
 	q.WriteString(sql.SelectTraceSummaries)
 	args := q.appendWhereTraces(traceIDs)
+	if maxSpansPerTrace > 0 {
+		q.appendClause("LIMIT ? BY s.trace_id")
+		args = append(args, maxSpansPerTrace)
+	}
+	q.appendClause(") AS s")
 	q.appendClause("GROUP BY s.trace_id")
 	summariesByTraceID := make(map[pcommon.TraceID]tracestore.TraceSummary, len(traceIDs))
 	err := r.runStatement(ctx, statementTraceSummaries, q.String(), args, nil, func(rows driver.Rows) error {

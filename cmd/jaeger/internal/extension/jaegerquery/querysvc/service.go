@@ -477,6 +477,7 @@ func (qs QueryService) FindTraceSummaries(
 			yield(PageChunk[[]tracestore.TraceSummary]{}, err)
 			return
 		}
+		readerQuery.MaxSpansPerTrace = qs.options.MaxSpansPerTrace
 		for chunk, err := range qs.traceReader.FindTraceSummaries(ctx, readerQuery) {
 			if err != nil {
 				if errors.Is(err, errors.ErrUnsupported) && tracestore.ErrorReason(err) == "" {

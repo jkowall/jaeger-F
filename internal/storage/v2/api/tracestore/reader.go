@@ -205,6 +205,11 @@ type TraceQueryParams struct {
 	// When present it replaces SearchDepth rather than falling back to it — the two are
 	// mutually exclusive, which the query service enforces before a Reader ever sees the query.
 	Pagination *Pagination
+	// MaxSpansPerTrace bounds the spans of one trace that FindTraceSummaries aggregates into
+	// its summary, so that a summary costs no more than loading the trace would. Zero means no
+	// bound. The query service sets it to its own limit on the spans of a trace; other searches
+	// ignore it.
+	MaxSpansPerTrace int
 }
 
 // MaxPageSize is the largest Pagination.PageSize the query service accepts. A larger request

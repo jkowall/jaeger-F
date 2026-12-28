@@ -29,6 +29,13 @@ var requestOnlyTraceFields = map[string]bool{
 	"RawTraces": true, // presentation, applied after the reader answers
 }
 
+// serviceOnlyTraceFields are the fields of the reader's query that the query service sets from
+// its own options rather than from the request, so that a caller cannot choose them. Each is
+// asserted to be absent from the request.
+var serviceOnlyTraceFields = map[string]bool{
+	"MaxSpansPerTrace": true, // QueryServiceOptions.MaxSpansPerTrace, set on FindTraceSummaries
+}
+
 // requestOnlySpanFields are the span request fields that have no counterpart in the reader's
 // query, asserted absent from tracestore.SpanQueryParams in the same way.
 var requestOnlySpanFields = map[string]bool{
@@ -111,6 +118,10 @@ func TestTraceQueryParams_EveryFieldReachesTheReader(t *testing.T) {
 	for i := 0; i < readerType.NumField(); i++ {
 		name := readerType.Field(i).Name
 		_, ok := requestType.FieldByName(name)
+		if serviceOnlyTraceFields[name] {
+			assert.False(t, ok, "%s is listed as set by the query service but the request has it", name)
+			continue
+		}
 		assert.True(t, ok, "the reader's query field %s has no request field feeding it", name)
 	}
 }

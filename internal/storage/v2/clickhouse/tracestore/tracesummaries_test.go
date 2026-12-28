@@ -270,6 +270,22 @@ func TestFindTraceSummaries_SearchDepth(t *testing.T) {
 	}
 }
 
+// TestFindTraceSummaries_MaxSpansPerTrace checks that the summary statement aggregates at most
+// MaxSpansPerTrace spans of each trace, so that ClickHouse never collects every span ID and
+// service name of an oversized trace.
+func TestFindTraceSummaries_MaxSpansPerTrace(t *testing.T) {
+	conn := traceSummaryConn([]any{now.Add(-time.Second), traceIDHex1})
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+	query := traceSummaryQuery(nil)
+	query.MaxSpansPerTrace = 4
+
+	findTraceSummaries(t, reader, query)
+	require.Len(t, conn.RecordedQueries, 3)
+	assert.Equal(t, []any{traceIDHex1, now.Add(-time.Hour).UnixNano(), now.UnixNano(), 4}, conn.RecordedArgs[2],
+		"the span limit is bound after the trace conditions")
+	clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries[2])
+}
+
 func TestFindTraceSummaries_DefaultSearchDepth(t *testing.T) {
 	conn := traceSummaryConn()
 	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())

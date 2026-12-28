@@ -15,6 +15,18 @@ SELECT
     services.2 AS service_span_counts,
     services.3 AS service_error_span_counts
 FROM
-    spans s
+(
+    SELECT
+        s.trace_id AS trace_id,
+        s.id AS id,
+        s.parent_span_id AS parent_span_id,
+        s.service_name AS service_name,
+        s.name AS name,
+        s.start_time AS start_time,
+        s.duration AS duration,
+        s.status_code AS status_code
+    FROM
+        spans s
 WHERE (s.trace_id = ? AND s.start_time >= fromUnixTimestamp64Nano(?) AND s.start_time <= fromUnixTimestamp64Nano(?)) OR (s.trace_id = ?)
+) AS s
 GROUP BY s.trace_id

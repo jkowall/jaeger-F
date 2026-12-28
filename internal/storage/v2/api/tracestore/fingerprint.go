@@ -24,10 +24,10 @@ import (
 const fingerprintSize = 16
 
 // Fingerprint hashes the parameters of the search that select and order its results, which is
-// every field except the page bound and the token. A PageToken continues the ordering of exactly
-// one query, and these fields are what define it (RFC 0014 §3.2). The query is the one the Reader
-// receives, after the query service has settled it, so a predicate an interceptor added is part
-// of what the token is bound to.
+// every field except the page bound, the token and MaxSpansPerTrace. A PageToken continues the
+// ordering of exactly one query, and these fields are what define it (RFC 0014 §3.2). The query
+// is the one the Reader receives, after the query service has settled it, so a predicate an
+// interceptor added is part of what the token is bound to.
 func (q TraceQueryParams) Fingerprint() ([]byte, error) {
 	h := newHasher("trace")
 	h.string(q.ServiceName)
