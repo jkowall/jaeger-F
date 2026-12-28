@@ -163,8 +163,9 @@ func TestTraceQueryFingerprint_FieldBoundariesCount(t *testing.T) {
 
 // TestFingerprint_EveryFieldIsAccountedFor pins the field lists of the two query types, so that a
 // field added later, such as the caller-chosen ordering of RFC 0014 §12, fails here and forces
-// the decision whether the fingerprint covers it. Fingerprint hashes every field except the two
-// named as excluded: the page bound and the token do not select or order the results.
+// the decision whether the fingerprint covers it. Fingerprint hashes every field except the ones
+// named as excluded: the page bound, the token and the span bound of a summary do not select or
+// order the results.
 func TestFingerprint_EveryFieldIsAccountedFor(t *testing.T) {
 	fields := func(v any) []string {
 		rt := reflect.TypeOf(v)
@@ -177,7 +178,8 @@ func TestFingerprint_EveryFieldIsAccountedFor(t *testing.T) {
 	assert.Equal(t, []string{
 		"ServiceName", "OperationName", "Attributes", "StartTimeMin", "StartTimeMax",
 		"DurationMin", "DurationMax", "SearchDepth", "Filter",
-		"Pagination", // excluded, with SearchDepth: the page bound and the token
+		"Pagination",       // excluded, with SearchDepth: the page bound and the token
+		"MaxSpansPerTrace", // excluded: bounds the spans of a summary, not which traces match
 	}, fields(TraceQueryParams{}))
 	assert.Equal(t, []string{
 		"StartTimeMin", "StartTimeMax", "Filter",

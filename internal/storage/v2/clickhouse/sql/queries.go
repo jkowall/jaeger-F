@@ -400,8 +400,10 @@ FROM spans s
 WHERE 1=1`
 
 // SelectTraceSummaries is the start of the statement that computes one summary row per trace.
-// The caller appends the WHERE clause that selects the spans and a GROUP BY on the trace ID. An
-// orphan is a span that has a parent ID, and that ID is not the ID of any span of the trace.
+// It aggregates the spans of a subquery, and the caller appends the WHERE clause that selects
+// the spans, an optional LIMIT BY on the trace ID that bounds the spans aggregated per trace,
+// the end of the subquery, and a GROUP BY on the trace ID. An orphan is a span that has a
+// parent ID, and that ID is not the ID of any span of the trace.
 const SelectTraceSummaries = `
 WITH
     argMinIf((s.service_name, s.name), s.start_time, s.parent_span_id = '') AS root_span,
@@ -420,7 +422,18 @@ SELECT
     services.2 AS service_span_counts,
     services.3 AS service_error_span_counts
 FROM
-    spans s`
+(
+    SELECT
+        s.trace_id AS trace_id,
+        s.id AS id,
+        s.parent_span_id AS parent_span_id,
+        s.service_name AS service_name,
+        s.name AS name,
+        s.start_time AS start_time,
+        s.duration AS duration,
+        s.status_code AS status_code
+    FROM
+        spans s`
 
 // SelectTraceIDTimestamps looks up global trace bounds only for the selected IDs.
 const SelectTraceIDTimestamps = `SELECT

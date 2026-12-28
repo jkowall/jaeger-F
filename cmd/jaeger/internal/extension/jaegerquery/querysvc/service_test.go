@@ -1420,6 +1420,26 @@ func TestFindTraceSummaries_PaginatedRequestLeavesSearchDepthUnset(t *testing.T)
 	assert.Equal(t, &tracestore.Pagination{PageSize: 20}, got.Pagination)
 }
 
+// TestFindTraceSummaries_PassesMaxSpansPerTrace checks that the reader's query carries the
+// span limit of the query service, which a reader that summarizes traces itself needs to
+// bound the spans it aggregates.
+func TestFindTraceSummaries_PassesMaxSpansPerTrace(t *testing.T) {
+	var got tracestore.TraceQueryParams
+	reader := new(tracestoremocks.Reader)
+	declaresSearchWithoutServiceName(reader, true)
+	reader.On("FindTraceSummaries", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
+		Run(func(args mock.Arguments) {
+			got = args.Get(1).(tracestore.TraceQueryParams)
+		}).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error](func(func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {})).
+		Once()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{MaxSpansPerTrace: 4})
+
+	_, err := flattenPageChunks(qs.FindTraceSummaries(context.Background(), filterQuery(nil)))
+	require.NoError(t, err)
+	assert.Equal(t, 4, got.MaxSpansPerTrace)
+}
+
 type mockSummaryReader struct {
 	tracestoremocks.Reader
 	summaries     []tracestore.TraceSummary
