@@ -4,7 +4,7 @@
   "ndjson": [
     {
       "index": {
-        "_id": "1234567890abcdef_abcdef1234567890_e2a9c552fe5e7be7",
+        "_id": "1234567890abcdef_abcdef1234567890_2e896062b96ced50ab5ec8fa0ae9594daf6e0b0fb8b47e1672ef555ab4c0f736",
         "_index": "jaeger-span-write-000001"
       }
     },

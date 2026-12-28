@@ -6,10 +6,10 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"hash/fnv"
-	"strconv"
 	"strings"
 	"time"
 
@@ -253,11 +253,15 @@ func (s *SpanWriter) buildSpanItem(indexName string, jsonSpan *dbmodel.Span) (es
 // traces, and the hash only has to separate the ≤2 spans that legitimately share
 // those IDs: a client and a server span in the Zipkin shared-span model (which is
 // also why the discriminator must be a content hash, not a positional key like
-// startTime). Disambiguating so few documents is trivial, so a 64-bit hash is ample
-// and its width is not load-bearing — unlike a bare-hash id, whose collision
-// resistance would have to hold across every document in the index. (This is the
-// same uniqueness as Cassandra's (trace_id, span_id, span_hash); there the composite
-// key also drives the read path, which does not apply to an ES _id.)
+// startTime). (This is the same uniqueness as Cassandra's (trace_id, span_id,
+// span_hash); there the composite key also drives the read path, which does not
+// apply to an ES _id.)
+//
+// The hash must be collision-resistant. Periodic and aliased indices write with
+// an index action, which replaces any document with the same _id, and the hashed
+// body includes span attributes a client controls. With a non-cryptographic hash
+// a client that knows a stored span's trace and span IDs could pick attribute
+// text that reproduces its _id and overwrite it with different content.
 //
 // The three parts are joined with "_", which never occurs in a hex trace/span ID or
 // hash, so the id is injective by construction: distinct (traceID, spanID) always
@@ -273,9 +277,8 @@ func (s *SpanWriter) buildSpanItem(indexName string, jsonSpan *dbmodel.Span) (es
 // and encoding/json emits struct fields in definition order with sorted map keys, so
 // a byte-identical span always yields the same body and id.
 func spanDocID(span *dbmodel.Span, body []byte) string {
-	h := fnv.New64a()
-	_, _ = h.Write(body)
-	return string(span.TraceID) + "_" + string(span.SpanID) + "_" + strconv.FormatUint(h.Sum64(), 16)
+	sum := sha256.Sum256(body)
+	return string(span.TraceID) + "_" + string(span.SpanID) + "_" + hex.EncodeToString(sum[:])
 }
 
 // canElevate reports whether a tag may move to the flat tag map. The map has

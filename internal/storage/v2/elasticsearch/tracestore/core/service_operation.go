@@ -6,11 +6,11 @@ package core
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash/fnv"
-	"strconv"
 	"time"
 
 	"go.uber.org/zap"
@@ -196,13 +196,18 @@ func aggregationKeys(resp *esclient.SearchResponse, name string) ([]string, erro
 	return keys, nil
 }
 
+// hashCode derives the service:operation document _id. The document is written
+// with an index action, which replaces any document with the same _id, and both
+// names come from client-supplied spans, so the hash must be collision-resistant:
+// otherwise a client could pick an operation name whose _id matches another
+// pair's document and remove that pair from the service/operation listing.
 func hashCode(s dbmodel.Service) string {
-	h := fnv.New64a()
+	h := sha256.New()
 	var length [8]byte
 	for _, value := range []string{s.ServiceName, s.OperationName} {
 		binary.BigEndian.PutUint64(length[:], uint64(len(value)))
 		_, _ = h.Write(length[:])
 		_, _ = h.Write([]byte(value))
 	}
-	return strconv.FormatUint(h.Sum64(), 16)
+	return hex.EncodeToString(h.Sum(nil))
 }
