@@ -103,6 +103,7 @@ func TestTableExec(t *testing.T) {
 	for _, tc := range testCases {
 		mf := metricstest.NewFactory(0)
 		tm := NewTable(mf, "a_table")
+		assert.Equal(t, "a_table", tm.TableName())
 		logger, logBuf := testutils.NewLogger()
 
 		useLogger := logger
@@ -114,12 +115,14 @@ func TestTableExec(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, logBuf.Bytes())
 		} else {
-			require.Error(t, err, tc.q.err.Error())
+			require.EqualError(t, err, "failed to Exec query on table a_table: failed")
+			require.ErrorIs(t, err, tc.q.err)
+			assert.NotContains(t, logBuf.String(), tc.q.str)
 			if tc.log {
 				assert.Equal(t, map[string]string{
 					"level": "error",
 					"msg":   "Failed to exec query",
-					"query": "SELECT * FROM something",
+					"table": "a_table",
 					"error": "failed",
 				}, logBuf.JSONLine(0))
 			} else {
