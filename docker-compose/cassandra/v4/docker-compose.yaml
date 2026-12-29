@@ -5,10 +5,12 @@ services:
   cassandra:
     image: cassandra:4.1@sha256:b9451ebdfa53f9e22b470e1420f2a94a3433738b7f25350472d3443f0b203b75
     container_name: "cassandra-4"
+    # Ports are published on loopback only: the image's default superuser below is
+    # public knowledge, so the database must not be reachable from other hosts.
     ports:
-      - "9042:9042"
-      - "9160:9160"
-    # We enable password authentication that defaults to cassandra/cassandra superuser / pwd.
+      - "127.0.0.1:9042:9042"
+      - "127.0.0.1:9160:9160"
+    # We enable password authentication that keeps the image's default superuser.
     # https://cassandra.apache.org/doc/stable/cassandra/operating/security.html#authentication
     command: >
       /bin/sh -c "echo 'authenticator: PasswordAuthenticator' >> /etc/cassandra/cassandra.yaml && docker-entrypoint.sh cassandra -f"
