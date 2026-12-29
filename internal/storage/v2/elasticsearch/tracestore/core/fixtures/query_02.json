@@ -7,6 +7,7 @@
             "regexp":{
               "tag.bat@foo":{
                 "flags":"NONE",
+                "max_determinized_states":100,
                 "value":"spo.*"
               }
             }
@@ -19,6 +20,7 @@
             "regexp":{
               "process.tag.bat@foo":{
                 "flags":"NONE",
+                "max_determinized_states":100,
                 "value":"spo.*"
               }
             }
@@ -42,6 +44,7 @@
                   "regexp":{
                     "tags.value":{
                       "flags":"NONE",
+                      "max_determinized_states":100,
                       "value":"spo.*"
                     }
                   }
@@ -68,6 +71,7 @@
                   "regexp":{
                     "process.tags.value":{
                       "flags":"NONE",
+                      "max_determinized_states":100,
                       "value":"spo.*"
                     }
                   }
@@ -94,6 +98,7 @@
                   "regexp":{
                     "logs.fields.value":{
                       "flags":"NONE",
+                      "max_determinized_states":100,
                       "value":"spo.*"
                     }
                   }

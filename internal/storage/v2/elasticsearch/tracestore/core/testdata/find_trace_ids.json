@@ -72,6 +72,7 @@
                       "regexp": {
                         "tag.httpstatus_code": {
                           "flags": "NONE",
+                          "max_determinized_states": 100,
                           "value": "200"
                         }
                       }
@@ -84,6 +85,7 @@
                       "regexp": {
                         "process.tag.httpstatus_code": {
                           "flags": "NONE",
+                          "max_determinized_states": 100,
                           "value": "200"
                         }
                       }
@@ -107,6 +109,7 @@
                             "regexp": {
                               "tags.value": {
                                 "flags": "NONE",
+                                "max_determinized_states": 100,
                                 "value": "200"
                               }
                             }
@@ -133,6 +136,7 @@
                             "regexp": {
                               "process.tags.value": {
                                 "flags": "NONE",
+                                "max_determinized_states": 100,
                                 "value": "200"
                               }
                             }
@@ -159,6 +163,7 @@
                             "regexp": {
                               "logs.fields.value": {
                                 "flags": "NONE",
+                                "max_determinized_states": 100,
                                 "value": "200"
                               }
                             }

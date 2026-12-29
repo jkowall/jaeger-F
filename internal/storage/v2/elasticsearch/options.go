@@ -45,6 +45,9 @@ func initDateLayout(rolloverFreq, sep string) string {
 // defaultTagDotReplacement stands in for the dots of an attribute key stored as a field.
 const defaultTagDotReplacement = "@"
 
+// defaultQueryTimeout bounds each request to the cluster when query_timeout is not set.
+const defaultQueryTimeout = 15 * time.Second
+
 func DefaultConfig() config.Configuration {
 	return config.Configuration{
 		Authentication: config.Authentication{},
@@ -71,8 +74,11 @@ func DefaultConfig() config.Configuration {
 		// search touches, and the config field's comment says what that costs.
 		SpanSearchTieBreakByID: false,
 		LogLevel:               "error",
-		CreateIndexTemplates:   true,
-		HTTPCompression:        true,
+		// A search the cluster is slow to answer would otherwise hold its caller until the
+		// cluster gives up, however long that takes.
+		QueryTimeout:         defaultQueryTimeout,
+		CreateIndexTemplates: true,
+		HTTPCompression:      true,
 		Indices: config.Indices{
 			Spans: config.SpanIndexOptions{
 				IndexOptions: defaultIndexOptions,
