@@ -93,13 +93,39 @@ check_service_health() {
   return 1
 }
 
+# For services that do not publish a port on the host, rely on the compose healthcheck.
+check_container_health() {
+  local service_name=$1
+  local compose_service=$2
+  log "Checking health of service: $service_name via compose healthcheck"
+
+  local wait_seconds=3
+  local container_id
+  local status
+  while [ $SECONDS -lt $end_time ]; do
+    container_id=$(docker compose -f "$compose_file" ps -q "$compose_service")
+    if [[ -n "$container_id" ]]; then
+      status=$(docker inspect --format '{{.State.Health.Status}}' "$container_id")
+      if [[ "$status" == "healthy" ]]; then
+        log "✅ $service_name is healthy"
+        return 0
+      fi
+    fi
+    log "Waiting for $service_name to be healthy..."
+    sleep $wait_seconds
+  done
+
+  log "❌ ERROR: $service_name did not become healthy in time"
+  return 1
+}
+
 # Function to check if all services are healthy
 wait_for_services_to_be_healthy() {
   log "Waiting for services to be up and running..."
 
   case "$METRICSTORE" in
     "elasticsearch")
-      check_service_health "Elasticsearch" "http://localhost:9200"
+      check_container_health "Elasticsearch" "elasticsearch"
       ;;
     "opensearch")
       check_service_health "Opensearch" "http://localhost:9200"
