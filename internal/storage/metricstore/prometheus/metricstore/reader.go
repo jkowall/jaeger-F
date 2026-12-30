@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/prometheus/client_golang/api"
 	promapi "github.com/prometheus/client_golang/api/prometheus/v1"
@@ -394,15 +393,24 @@ func (m MetricsReader) buildExtraFilterSelectors(filters map[string]string) ([]s
 
 // promqlDurationString formats the duration string to be promQL-compliant.
 // PromQL only accepts "single-unit" durations like "30s", "1m", "1h"; not "1h5s" or "1m0s".
+// The largest unit that represents d exactly is used, so the value is never changed;
+// sub-millisecond precision, which PromQL cannot express, is rounded up to the next millisecond.
 func promqlDurationString(d *time.Duration) string {
-	var b []byte
-	for _, c := range d.String() {
-		b = append(b, byte(c)) //nolint:gosec // G115 - duration strings are ASCII
-		if unicode.IsLetter(c) {
-			break
+	ms := (*d + time.Millisecond - 1) / time.Millisecond
+	units := []struct {
+		suffix string
+		size   time.Duration
+	}{
+		{"h", time.Hour / time.Millisecond},
+		{"m", time.Minute / time.Millisecond},
+		{"s", time.Second / time.Millisecond},
+	}
+	for _, u := range units {
+		if ms%u.size == 0 {
+			return strconv.FormatInt(int64(ms/u.size), 10) + u.suffix
 		}
 	}
-	return string(b)
+	return strconv.FormatInt(int64(ms), 10) + "ms"
 }
 
 func startSpanForQuery(ctx context.Context, metricName, query string, tp trace.Tracer) (context.Context, trace.Span) {
