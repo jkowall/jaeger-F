@@ -237,6 +237,9 @@ func (p preparedFilter) compileRegexps(filter *expression.Call) error {
 		default:
 			return fmt.Errorf("%w: %q takes a constant pattern", tracestore.ErrFilterInvalid, filter.Op)
 		}
+		if err := tracestore.CheckPatternBudget(pattern); err != nil {
+			return err
+		}
 		re, err := regexp.Compile(pattern)
 		if err != nil {
 			return fmt.Errorf("%w: %q takes a pattern in RE2 syntax: %w", tracestore.ErrFilterInvalid, filter.Op, err)

@@ -494,11 +494,86 @@ func orderable(e expression.Expression) bool {
 // in the value unless the pattern anchors itself and case-sensitively unless it folds case with (?i),
 // so a pattern that will not parse is refused here rather than by whichever backend received it.
 func validatePattern(pattern string) error {
-	parsed, err := syntax.Parse(pattern, syntax.Perl)
+	parsed, err := parseBoundedPattern(pattern)
 	if err != nil {
-		return fmt.Errorf("operator %q takes a pattern in RE2 syntax: %w", expression.OpRegex, err)
+		return err
 	}
 	return checkPortable(parsed)
+}
+
+// MaxPatternLength and MaxPatternInstructions bound what a regular expression may cost before any
+// backend compiles it. Go's compiler unrolls a counted repetition, so a pattern of a hundred bytes
+// such as (?:a{100}){1000} compiles to a program tens of megabytes large, and the time to match a
+// value grows with the size of the program as well as the length of the value.
+const (
+	MaxPatternLength       = 1000
+	MaxPatternInstructions = 256
+)
+
+// CheckPatternBudget refuses a regular expression that does not parse as RE2 or exceeds
+// MaxPatternLength or MaxPatternInstructions. A backend that compiles a pattern itself calls it
+// first, since a caller such as a remote-storage client can reach the backend without
+// ValidateFilter having run.
+func CheckPatternBudget(pattern string) error {
+	_, err := parseBoundedPattern(pattern)
+	if err != nil && !errors.Is(err, ErrFilterInvalid) {
+		return fmt.Errorf("%w: %w", ErrFilterInvalid, err)
+	}
+	return err
+}
+
+// parseBoundedPattern parses a pattern and checks it against the budget without compiling it.
+func parseBoundedPattern(pattern string) (*syntax.Regexp, error) {
+	if len(pattern) > MaxPatternLength {
+		return nil, fmt.Errorf("%w: operator %q takes a pattern of at most %d bytes",
+			ErrFilterInvalid, expression.OpRegex, MaxPatternLength)
+	}
+	parsed, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return nil, fmt.Errorf("operator %q takes a pattern in RE2 syntax: %w", expression.OpRegex, err)
+	}
+	if patternInstructions(parsed) > MaxPatternInstructions {
+		return nil, fmt.Errorf("%w: operator %q takes a pattern that compiles to at most %d instructions",
+			ErrFilterInvalid, expression.OpRegex, MaxPatternInstructions)
+	}
+	return parsed, nil
+}
+
+// patternInstructions estimates, from the parsed tree alone, how many instructions Go's compiler
+// emits for re once counted repetitions are unrolled. It never undercounts, and it stops counting
+// past MaxPatternInstructions so nested repetitions cannot overflow it.
+func patternInstructions(re *syntax.Regexp) int {
+	const capped = MaxPatternInstructions + 1
+	sum := func(subs []*syntax.Regexp) int {
+		n := 0
+		for _, sub := range subs {
+			n = min(n+patternInstructions(sub), capped)
+		}
+		return n
+	}
+	var n int
+	switch re.Op {
+	case syntax.OpLiteral:
+		n = max(len(re.Rune), 1)
+	case syntax.OpCapture:
+		n = 2 + sum(re.Sub)
+	case syntax.OpStar, syntax.OpPlus, syntax.OpQuest:
+		n = 1 + sum(re.Sub)
+	case syntax.OpConcat:
+		n = sum(re.Sub)
+	case syntax.OpAlternate:
+		n = sum(re.Sub) + len(re.Sub)
+	case syntax.OpRepeat:
+		sub := sum(re.Sub)
+		copies := re.Max
+		if copies < 0 {
+			copies = max(re.Min, 1)
+		}
+		n = (copies+1)*sub + copies + 1
+	default:
+		n = 1
+	}
+	return min(n, capped)
 }
 
 // checkPortable refuses the constructs that not every backend can evaluate, so that no pattern is
