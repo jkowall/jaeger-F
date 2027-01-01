@@ -28,11 +28,24 @@ docker network create --driver bridge jaeger-scylladb
 
 #### Spin up all infrastructure:
 
+ScyllaDB requires password authentication. Choose a password for the `jaeger` superuser and export it as `SCYLLA_PASSWORD`. The schema writer passes it to `cqlsh` unquoted, so use only letters and digits:
+
 ```shell
+export SCYLLA_PASSWORD=<your-password>
 docker compose up -d
 ```
 Will:
-1. Create ScyllaDB cluster with 3 nodes(about 1 min to initialize)
+1. Create ScyllaDB cluster with 3 nodes(about 1 min to initialize), with `jaeger` as its only superuser
+2. Generate the schema for jaeger key space
+3. Start Jaeger server, Jaeger UI and Jaeger Demo App `HotRod`
+
+The CQL port 9042 is not published on the host. To run CQL, use `cqlsh` inside a ScyllaDB container:
+
+```shell
+docker compose exec scylladb cqlsh -u jaeger
+```
+
+ScyllaDB sets the `jaeger` password only on the first start of a data directory. Changing `SCYLLA_PASSWORD` later does not change it; delete `.docker/scylladb` to start over with a new password.
 2. Generate the schema for jaeger key space
 3. Start Jaeger server, Jaeger UI and Jaeger Demo App `HotRod`
 
