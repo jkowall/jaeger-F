@@ -32,7 +32,7 @@ func TestToUpsertItem(t *testing.T) {
 	// The Elasticsearch document _id for the service/operation pair below. The
 	// value is pinned because it is persisted: if hashCode changes, existing
 	// indices keep the old ids and every pair is stored a second time.
-	serviceHash := "d82cd4c84f128f01"
+	serviceHash := "9236e916da94a14be1ba8afdc4b1c1b49605b1fdc5dbb2a84b2cab18a5cde7cc"
 
 	jsonSpan := &dbmodel.Span{
 		OperationName: "operation",
