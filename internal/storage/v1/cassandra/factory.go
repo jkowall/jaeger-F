@@ -145,7 +145,12 @@ func (f *Factory) CreateSamplingStore(int /* maxBuckets */) (samplingstore.Store
 			},
 		},
 	)
-	return csamplingstore.New(f.session, samplingMetricsFactory, f.logger), nil
+	return csamplingstore.New(
+		f.session,
+		samplingMetricsFactory,
+		f.logger,
+		csamplingstore.WithTTL(f.config.Schema.TraceTTL),
+	), nil
 }
 
 var _ io.Closer = (*Factory)(nil)

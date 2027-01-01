@@ -6,15 +6,20 @@ package cassandra
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/config/configtls"
+	"go.uber.org/zap"
 
+	"github.com/jaegertracing/jaeger/internal/metrics"
 	"github.com/jaegertracing/jaeger/internal/storage/cassandra/config"
 	"github.com/jaegertracing/jaeger/internal/storage/cassandra/mocks"
+	"github.com/jaegertracing/jaeger/internal/storage/v1/api/samplingstore/model"
 )
 
 func TestConfigureFromOptions(t *testing.T) {
@@ -101,4 +106,28 @@ func TestIsArchiveCapable(t *testing.T) {
 			require.Equal(t, test.expected, result)
 		})
 	}
+}
+
+func TestCreateSamplingStoreUsesTraceTTL(t *testing.T) {
+	f := NewFactory()
+	o := NewOptions()
+	o.Schema.TraceTTL = 6 * time.Hour
+	f.ConfigureFromOptions(o)
+	var stmts []string
+	session := &mocks.Session{}
+	query := &mocks.Query{}
+	query.On("Exec").Return(nil)
+	session.On("Query", mock.MatchedBy(func(stmt string) bool {
+		stmts = append(stmts, stmt)
+		return true
+	}), mock.Anything).Return(query)
+	f.session = session
+	f.metricsFactory = metrics.NullFactory
+	f.logger = zap.NewNop()
+
+	store, err := f.CreateSamplingStore(10)
+	require.NoError(t, err)
+	require.NoError(t, store.InsertThroughput([]*model.Throughput{{Service: "svc", Operation: "op", Count: 1}}))
+	require.Len(t, stmts, 1)
+	assert.True(t, strings.HasSuffix(stmts[0], "USING TTL 21600"), stmts[0])
 }
