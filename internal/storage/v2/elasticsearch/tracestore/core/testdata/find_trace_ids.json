@@ -67,30 +67,6 @@
             "bool": {
               "should": [
                 {
-                  "bool": {
-                    "must": {
-                      "regexp": {
-                        "tag.httpstatus_code": {
-                          "flags": "NONE",
-                          "value": "200"
-                        }
-                      }
-                    }
-                  }
-                },
-                {
-                  "bool": {
-                    "must": {
-                      "regexp": {
-                        "process.tag.httpstatus_code": {
-                          "flags": "NONE",
-                          "value": "200"
-                        }
-                      }
-                    }
-                  }
-                },
-                {
                   "nested": {
                     "path": "tags",
                     "query": {

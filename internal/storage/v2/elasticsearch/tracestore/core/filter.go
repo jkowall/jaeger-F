@@ -469,7 +469,9 @@ func (s *SpanReader) buildEventNameComparison(
 func (s *SpanReader) attributeQuery(locations attributeLocation, key string, match valueMatch) esquery.Query {
 	queries := make([]esquery.Query, 0, len(locations.object)+len(locations.nested))
 	for _, field := range locations.object {
-		queries = append(queries, match(s.objectAttributeField(field, key)))
+		if objectField, ok := s.objectAttributeField(field, key); ok {
+			queries = append(queries, match(objectField))
+		}
 	}
 	for _, path := range locations.nested {
 		queries = append(queries, esquery.NewNestedQuery(path, esquery.NewBoolQuery().Must(
@@ -487,7 +489,9 @@ func (s *SpanReader) buildAttributeExists(ref reference) (esquery.Query, error) 
 	}
 	queries := make([]esquery.Query, 0, len(locations.object)+len(locations.nested))
 	for _, field := range locations.object {
-		queries = append(queries, esquery.NewExistsQuery(s.objectAttributeField(field, ref.name)))
+		if objectField, ok := s.objectAttributeField(field, ref.name); ok {
+			queries = append(queries, esquery.NewExistsQuery(objectField))
+		}
 	}
 	for _, path := range locations.nested {
 		queries = append(queries, esquery.NewNestedQuery(path,
@@ -498,9 +502,14 @@ func (s *SpanReader) buildAttributeExists(ref reference) (esquery.Query, error) 
 
 // objectAttributeField is where the flattened representation keeps one attribute. Its leaf
 // is the attribute key with dots replaced, because a dot in a field name would read as a
-// step into a subobject.
-func (s *SpanReader) objectAttributeField(field, key string) string {
-	return field + "." + s.dotReplacer.ReplaceDot(key)
+// step into a subobject. It reports false for a key the writer cannot flatten, which is
+// kept only in the nested representation.
+func (s *SpanReader) objectAttributeField(field, key string) (string, bool) {
+	leaf, ok := s.dotReplacer.ReplaceDot(key)
+	if !ok {
+		return "", false
+	}
+	return field + "." + leaf, true
 }
 
 func nestedField(path, field string) string {

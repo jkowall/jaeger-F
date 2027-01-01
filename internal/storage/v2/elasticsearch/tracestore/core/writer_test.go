@@ -10,6 +10,7 @@ import (
 	"errors"
 	"math"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -838,4 +839,47 @@ func TestWriterRequestSnapshots(t *testing.T) {
 	}
 
 	snapshottest.AssertByVersion(t, "testdata/write_span", writeSpan)
+}
+
+// TestTagMap_GivesEveryKeyItsOwnField checks that a key spelling the dot replacement is stored
+// apart from the dotted key, and that a dotted key the replacement cannot stand for stays in the
+// nested tags rather than sharing the field of the key without its dots.
+func TestTagMap_GivesEveryKeyItsOwnField(t *testing.T) {
+	tags := []dbmodel.KeyValue{
+		{Key: "http.method", Value: "GET", Type: dbmodel.StringType},
+		{Key: "http@method", Value: "POST", Type: dbmodel.StringType},
+		{Key: "httpmethod", Value: "PUT", Type: dbmodel.StringType},
+	}
+	tests := []struct {
+		replacement string
+		nested      []dbmodel.KeyValue
+		fields      map[string]any
+	}{
+		{
+			replacement: "@",
+			nested:      []dbmodel.KeyValue{},
+			fields:      map[string]any{"http@method": "GET", `http\@method`: "POST", "httpmethod": "PUT"},
+		},
+		{
+			replacement: "",
+			nested:      []dbmodel.KeyValue{tags[0]},
+			fields:      map[string]any{"http@method": "POST", "httpmethod": "PUT"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.replacement, func(t *testing.T) {
+			span := dbmodel.Span{Tags: slices.Clone(tags), Process: dbmodel.Process{Tags: slices.Clone(tags)}}
+			writer := NewSpanWriter(SpanWriterParams{
+				Logger:            zap.NewNop(),
+				MetricsFactory:    metrics.NullFactory,
+				AllTagsAsFields:   true,
+				TagDotReplacement: test.replacement,
+			})
+			writer.convertNestedTagsToFieldTags(&span)
+			assert.Equal(t, test.nested, span.Tags)
+			assert.Equal(t, test.fields, span.Tag)
+			assert.Equal(t, test.nested, span.Process.Tags)
+			assert.Equal(t, test.fields, span.Process.Tag)
+		})
+	}
 }
