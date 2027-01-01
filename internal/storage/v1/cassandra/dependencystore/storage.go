@@ -41,6 +41,10 @@ const (
 
 	// TODO: Make this customizable.
 	tsBucket = 24 * time.Hour
+
+	// maxLookback bounds the number of tsBucket partitions a single read
+	// binds into the dependencies_v2 IN list.
+	maxLookback = 30 * 24 * time.Hour
 )
 
 var errInvalidVersion = errors.New("invalid version")
@@ -99,6 +103,11 @@ func (s *DependencyStore) WriteDependencies(ts time.Time, dependencies []model.D
 // GetDependencies returns all interservice dependencies
 func (s *DependencyStore) GetDependencies(_ context.Context, endTs time.Time, lookback time.Duration) ([]model.DependencyLink, error) {
 	startTs := endTs.Add(-1 * lookback)
+	// Measured from the timestamps rather than lookback, since negating
+	// math.MinInt64 overflows and still yields a start centuries earlier.
+	if window := endTs.Sub(startTs); window > maxLookback {
+		return nil, fmt.Errorf("dependency lookback %s exceeds the maximum of %s", window, maxLookback)
+	}
 	var query cassandra.Query
 	switch s.version {
 	case V1:
