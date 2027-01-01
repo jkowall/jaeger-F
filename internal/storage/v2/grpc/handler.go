@@ -172,13 +172,19 @@ func toSpanQueryParams(wire *storage.SpanQueryParameters) (tracestore.SpanQueryP
 	if err != nil {
 		return tracestore.SpanQueryParams{}, status.Error(codes.InvalidArgument, err.Error())
 	}
+	// The page size is the only bound on a span search, so an unset one gets the query
+	// service's default and an oversized one is clamped, as the query service does.
+	pageSize := wire.GetPagination().GetPageSize()
+	if pageSize == 0 {
+		pageSize = tracestore.DefaultSpanPageSize
+	}
 	return tracestore.SpanQueryParams{
 		StartTimeMin: wire.StartTimeMin,
 		StartTimeMax: wire.StartTimeMax,
 		Filter:       filter,
 		OrderBy:      order,
 		Pagination: tracestore.Pagination{
-			PageSize:  wire.GetPagination().GetPageSize(),
+			PageSize:  min(pageSize, tracestore.MaxPageSize),
 			PageToken: tracestore.PageToken(wire.GetPagination().GetPageToken()),
 		},
 	}, nil

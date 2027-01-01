@@ -353,7 +353,7 @@ func TestFindSpans_MalformedFilterIsRefusedOnEveryPath(t *testing.T) {
 	store, _ := writeTwoTraceStore(t)
 	malformed := &expression.Call{Op: expression.OpNot}
 
-	chunk, err := findSpansPage(t, store, tracestore.SpanQueryParams{Filter: malformed})
+	chunk, err := findSpansPage(t, store, tracestore.SpanQueryParams{Filter: malformed, Pagination: tracestore.Pagination{PageSize: 10}})
 	require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
 	assert.Zero(t, chunk)
 

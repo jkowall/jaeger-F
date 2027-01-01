@@ -20,6 +20,9 @@ import (
 	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
+// wholePage is a page size larger than any store these tests write, so one page holds every match.
+var wholePage = tracestore.Pagination{PageSize: 100}
+
 // spanNames collects every span's name from a ptrace.Traces, across however
 // many ResourceSpans/ScopeSpans it holds, for asserting on FindSpans results
 // without caring how the store chose to group them.
@@ -82,7 +85,7 @@ func TestFindSpans_MatchesAcrossTraces(t *testing.T) {
 	filter := p.Compare(expression.OpRegex, p.Span().Name, p.String("^(GET /|handle-request)$"))
 
 	var results []ptrace.Traces
-	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Filter: filter}) {
+	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Filter: filter, Pagination: wholePage}) {
 		require.NoError(t, err)
 		results = append(results, chunk.Results)
 		assert.Empty(t, chunk.NextPageToken)
@@ -101,6 +104,7 @@ func TestFindSpans_TimeRangeBound(t *testing.T) {
 	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{
 		StartTimeMin: base.Add(-time.Minute),
 		StartTimeMax: base.Add(time.Minute),
+		Pagination:   wholePage,
 	}) {
 		require.NoError(t, err)
 		results = append(results, chunk.Results)
@@ -116,7 +120,7 @@ func TestFindSpans_NilFilterReturnsEverySpan(t *testing.T) {
 	store, _ := writeTwoTraceStore(t)
 
 	var results []ptrace.Traces
-	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{}) {
+	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Pagination: wholePage}) {
 		require.NoError(t, err)
 		results = append(results, chunk.Results)
 	}
@@ -130,7 +134,7 @@ func TestFindSpans_NoMatchesYieldsEmptyChunk(t *testing.T) {
 	filter := p.Span().Name.Eq(p.String("nonexistent"))
 
 	var results []ptrace.Traces
-	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Filter: filter}) {
+	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Filter: filter, Pagination: wholePage}) {
 		require.NoError(t, err)
 		results = append(results, chunk.Results)
 	}
@@ -145,7 +149,7 @@ func TestFindSpans_ResultIsIndependentOfStore(t *testing.T) {
 	store, _ := writeTwoTraceStore(t)
 
 	var first ptrace.Traces
-	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{}) {
+	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Pagination: wholePage}) {
 		require.NoError(t, err)
 		first = chunk.Results
 		break
@@ -154,7 +158,7 @@ func TestFindSpans_ResultIsIndependentOfStore(t *testing.T) {
 	first.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).SetName("mutated")
 
 	var second ptrace.Traces
-	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{}) {
+	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Pagination: wholePage}) {
 		require.NoError(t, err)
 		second = chunk.Results
 		break
@@ -182,11 +186,11 @@ func TestFindSpans_BytesAttributeIsIndependentOfStore(t *testing.T) {
 		require.True(t, ok)
 		return v.Bytes()
 	}
-	first, err := jiter.CollectWithErrors(store.FindSpans(context.Background(), tracestore.SpanQueryParams{}))
+	first, err := jiter.CollectWithErrors(store.FindSpans(context.Background(), tracestore.SpanQueryParams{Pagination: wholePage}))
 	require.NoError(t, err)
 	payloadOf(first[0].Results).SetAt(0, 9)
 
-	second, err := jiter.CollectWithErrors(store.FindSpans(context.Background(), tracestore.SpanQueryParams{}))
+	second, err := jiter.CollectWithErrors(store.FindSpans(context.Background(), tracestore.SpanQueryParams{Pagination: wholePage}))
 	require.NoError(t, err)
 	assert.Equal(t, []byte{1, 2, 3}, payloadOf(second[0].Results).AsRaw())
 }
@@ -197,7 +201,7 @@ func TestFindSpans_CloneFailureIsReturned(t *testing.T) {
 	marshalTraces = func(ptrace.Traces) ([]byte, error) { return nil, assert.AnError }
 	t.Cleanup(func() { marshalTraces = orig })
 
-	_, err := jiter.CollectWithErrors(store.FindSpans(context.Background(), tracestore.SpanQueryParams{}))
+	_, err := jiter.CollectWithErrors(store.FindSpans(context.Background(), tracestore.SpanQueryParams{Pagination: wholePage}))
 	require.ErrorIs(t, err, assert.AnError)
 }
 
@@ -225,7 +229,7 @@ func TestFindSpans_PreservesSchemaURLs(t *testing.T) {
 	filter := p.Resource().SchemaURL.Eq(p.String("https://opentelemetry.io/schemas/1.9.0"))
 
 	var results []ptrace.Traces
-	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Filter: filter}) {
+	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Filter: filter, Pagination: wholePage}) {
 		require.NoError(t, err)
 		results = append(results, chunk.Results)
 	}
@@ -246,7 +250,7 @@ func TestFindSpans_InvalidFilterShapeReturnsError(t *testing.T) {
 	filter := &expression.Call{Op: expression.OpAnd} // and requires at least one argument
 
 	var sawError bool
-	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Filter: filter}) {
+	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Filter: filter, Pagination: wholePage}) {
 		if err != nil {
 			sawError = true
 			require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
@@ -340,13 +344,13 @@ func TestFindSpans_UnhintedTimeConstants(t *testing.T) {
 		{"timestamp", expression.SpanFieldStartTime, base.Add(time.Hour).Format(time.RFC3339Nano), []string{"handle-request"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			query := tracestore.SpanQueryParams{Filter: p.Span().Field(tc.field).Gt(tc.value)}
+			query := tracestore.SpanQueryParams{Filter: p.Span().Field(tc.field).Gt(tc.value), Pagination: wholePage}
 			chunk, err := findSpansPage(t, store, query)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, spanNames(chunk.Results))
 			assert.IsType(t, &expression.AnyValue{}, query.Filter.Args[1])
 		})
 	}
-	_, err := findSpansPage(t, store, tracestore.SpanQueryParams{Filter: p.Span().Duration.Gt("invalid")})
+	_, err := findSpansPage(t, store, tracestore.SpanQueryParams{Filter: p.Span().Duration.Gt("invalid"), Pagination: wholePage})
 	require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
 }

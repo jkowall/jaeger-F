@@ -183,11 +183,11 @@ func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndI
 // within [query.StartTimeMin, query.StartTimeMax] (a zero bound is unbounded)
 // and match query.Filter. Matches are sorted by sortingKey; the page starts after
 // the cursor `after` (at the beginning when nil) and holds at most
-// query.Pagination.PageSize spans when that is positive. A zero PageSize
-// returns every match: SpanQueryParams carries Pagination by value, so a zero
-// page size is the absence of a request rather than the malformed one it is
-// on a trace query, and the query service always sets one (RFC 0016 §6). The
-// returned cursor ends the page if more matches remain, and is nil otherwise.
+// query.Pagination.PageSize spans, clamped to tracestore.MaxPageSize. A zero
+// PageSize is refused, as on a trace query: the page size is a span search's
+// only bound (RFC 0016 §6), so without it one search would copy every stored
+// span while holding the tenant lock. The returned cursor ends the page if
+// more matches remain, and is nil otherwise.
 // Each span is copied with its own resource and scope, since one result can
 // hold spans from many traces and resources (RFC 0016), so the result shares
 // nothing with the store.
@@ -196,6 +196,10 @@ func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndI
 // span: its shape and its regular expressions are static properties of the
 // filter, not something that can vary span to span.
 func (t *Tenant) findSpans(query tracestore.SpanQueryParams, after *cursor[sortingKey]) (ptrace.Traces, *cursor[sortingKey], error) {
+	pageSize := min(query.Pagination.PageSize, tracestore.MaxPageSize)
+	if pageSize == 0 {
+		return ptrace.Traces{}, nil, fmt.Errorf("%w: page size must be greater than 0", tracestore.ErrPaginationInvalid)
+	}
 	filter, err := prepareFilter(query.Filter)
 	if err != nil {
 		return ptrace.Traces{}, nil, err
@@ -239,7 +243,7 @@ func (t *Tenant) findSpans(query tracestore.SpanQueryParams, after *cursor[sorti
 	// were written in across searches, which the cursor's count of returned copies relies on.
 	compare := compareSortingKeys(query.OrderBy)
 	slices.SortStableFunc(matches, func(a, b matchedSpan) int { return compare(a.key, b.key) })
-	matches, last := page(matches, func(m matchedSpan) sortingKey { return m.key }, compare, after, query.Pagination.PageSize)
+	matches, last := page(matches, func(m matchedSpan) sortingKey { return m.key }, compare, after, pageSize)
 	result := ptrace.NewTraces()
 	for _, m := range matches {
 		rs := result.ResourceSpans().AppendEmpty()
